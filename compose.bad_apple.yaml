@@ -1,0 +1,45 @@
+# ==============================================================================
+# Bad Apple!! demo overrides
+#
+# Adds the pieces needed to run the Bad Apple!! demo:
+#   * /dev/snd so that ffplay can reach the sound card
+#   * the user's PipeWire/PulseAudio socket so that the container can play
+#     through the host's audio server when a raw device is not accessible
+#
+# The workspace uses rmw_zenoh_cpp by default, which needs a Zenoh router.
+# The `zenohd` sidecar below provides one so that the demo works without any
+# extra setup.  Set RMW_IMPLEMENTATION=rmw_fastrtps_cpp to skip it instead.
+#
+# Usage:
+#   docker compose -f compose.yaml -f compose.bad_apple.yaml up -d
+#   docker compose -f compose.yaml -f compose.bad_apple.yaml exec ros2-dev \
+#     ros2 launch bad_apple_ros bad_apple.launch.py
+# ==============================================================================
+
+services:
+  # Zenoh router for rmw_zenoh_cpp.
+  zenoh-router:
+    image: abu2027-br-pc-ros2-dev:latest
+    command: >
+      bash -lc "zenohd --config /workspace/zenoh/zenoh_router.json5"
+    volumes:
+      - ./zenoh:/workspace/zenoh:ro
+    network_mode: host
+    restart: unless-stopped
+
+  ros2-dev:
+    environment:
+      # Route audio through the host's PulseAudio/PipeWire server.
+      PULSE_SERVER: "unix:/run/user/${UID:-1000}/pulse/native"
+      PULSE_COOKIE: "/run/user/${UID:-1000}/pulse/cookie"
+      # ALSA fallback for containers with the sound device mapped in.
+      ALSA_CARD: "default"
+
+    volumes:
+      # Raw sound card access (needed when PulseAudio is not reachable).
+      - /dev/snd:/dev/snd:rw
+      # Host PulseAudio/PipeWire socket for the PulseAudio backend.
+      - /run/user/${UID:-1000}/pulse:/run/user/${UID:-1000}/pulse:rw
+
+    depends_on:
+      - zenoh-router

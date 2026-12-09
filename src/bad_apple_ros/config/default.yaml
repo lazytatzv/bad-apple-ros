@@ -1,0 +1,23 @@
+# Bad Apple!! ROS 2 default configuration
+bad_apple_node:
+  ros__parameters:
+    media_path: ""            # empty = use the bundled video
+    publish_rate: 30.0        # publish rate in Hz
+    loop: true
+    frame_id: "bad_apple"
+    publish_color: false      # false = mono8 (cheaper), true = rgb8
+
+bad_apple_ascii:
+  ros__parameters:
+    width: 100                # ASCII art width in characters
+    auto_fit: true            # shrink to fit the terminal
+    invert: false
+    fps_limit: 30.0
+
+bad_apple_audio:
+  ros__parameters:
+    audio_path: ""            # empty = look in ~/.cache/bad_apple_ros
+    player: "ffplay"
+    extra_args: "-nodisp -autoexit -loglevel quiet"
+    autoplay: true
+    volume: 100

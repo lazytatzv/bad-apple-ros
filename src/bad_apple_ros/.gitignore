@@ -1,0 +1,17 @@
+# Build / install artifacts
+build/
+install/
+log/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Media assets are fetched by scripts/fetch_media.sh, not stored in git.
+media/*.mp4
+media/*.wav
+media/*.mp3
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store

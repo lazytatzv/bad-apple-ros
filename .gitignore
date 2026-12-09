@@ -1,0 +1,17 @@
+# Build / install artifacts
+build/
+install/
+log/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Media assets (fetched by src/bad_apple_ros/scripts/fetch_media.sh)
+*.mp4
+*.wav
+*.mp3
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
