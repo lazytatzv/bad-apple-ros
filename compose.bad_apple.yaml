@@ -40,6 +40,10 @@ services:
       - /dev/snd:/dev/snd:rw
       # Host PulseAudio/PipeWire socket for the PulseAudio backend.
       - /run/user/${UID:-1000}/pulse:/run/user/${UID:-1000}/pulse:rw
+      # The audio cache fetched by scripts/fetch_media.sh on the host.  The
+      # player looks for ~/.cache/bad_apple_ros/bad_apple.wav, so mounting it
+      # at the same path inside the container makes the default work.
+      - ${HOME}/.cache/bad_apple_ros:/home/rodep/.cache/bad_apple_ros:ro
 
     depends_on:
       - zenoh-router

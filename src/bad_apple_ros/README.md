@@ -71,6 +71,15 @@ cd ~/abu2027-br-pc/ros2_ws/src/dev/bad_apple_ros
 ./scripts/run_bad_apple.sh
 ```
 
+このスクリプトは以下を自動で行います。
+
+1. `compose.yaml` を含むディレクトリを親方向から探して、`ros2-dev` コンテナを
+   ビルド（`colcon build`）
+2. Zenoh ルーターのサイドカーと `ros2-dev` コンテナを起動
+3. `ros2 launch bad_apple_ros bad_apple.launch.py` をコンテナ内で実行
+
+ASCII art はこのターミナルに描画されます。`Ctrl-C` で停止します。
+
 手動でやる場合:
 
 ```bash
@@ -92,18 +101,20 @@ docker compose exec ros2-dev bash -lc '
 ソケットをマウントする override ファイルを用意しています。
 
 ```bash
-# 初回のみ: ffplay をコンテナに導入
-docker compose run --rm --no-deps --user root ros2-dev bash -lc '
-  apt-get update -qq && apt-get install -y --no-install-recommends ffmpeg
-'
-
-# 音声つきで再生
+# 音声つきで再生（ffplay が無い場合は自動で導入します）
 cd ~/abu2027-br-pc/ros2_ws/src/dev/bad_apple_ros
 ./scripts/run_bad_apple.sh --audio
 ```
 
+`--audio` を付けると、コンテナ内で `ffplay`（ffmpeg パッケージ）を必要に応じて
+導入してから、`/bad_apple/playing` を購読して音楽を再生します。Docker コンテナ
+を使い捨てにすると導入したパッケージも消えるため、**起動中の** `ros2-dev`
+コンテナに対して `docker compose exec -u root` で導入しています。
+
 audio ファイルは既定で `~/.cache/bad_apple_ros/bad_apple.wav` を探します。
-無い場合は `scripts/fetch_media.sh` で取得してください。
+このキャッシュは `compose.bad_apple.yaml` でコンテナにもマウントされるので、
+ホストで取得すればそのまま使えます。無い場合は `scripts/fetch_media.sh` で
+取得してください。
 
 ### RMW (通信層) について
 

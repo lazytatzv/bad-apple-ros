@@ -132,7 +132,12 @@ class BadAppleAscii(Node):
             # Terminal cells are ~2x taller than wide; leave a couple of rows
             # for shell prompts and status output.
             max_rows = max(4, rows - 3)
-            fitted = int(cols * 0.5 * max_rows / max(1, gray.shape[0]))
+            # image_to_ascii() renders `width * height / width_src * 0.5` rows,
+            # so the largest width that still fits is:
+            #     max_rows / (aspect * 0.5)
+            aspect = gray.shape[0] / float(gray.shape[1])
+            rows_per_col = max(aspect * 0.5, 1e-6)
+            fitted = int(max_rows / rows_per_col)
             width = max(20, min(width, cols - 1, fitted))
 
         lines = image_to_ascii(
