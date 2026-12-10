@@ -1,0 +1,63 @@
+# ==============================================================================
+# Bad Apple!! ROS 2 - standalone compose file
+#
+# This repository is a self-contained ROS 2 workspace:
+#
+#   .
+#   ├── Dockerfile          # ROS 2 "lyrical" based image
+#   ├── compose.yaml        # this file
+#   └── src/bad_apple_ros/  # the ROS 2 package
+#
+# The repository itself is mounted at /workspace/ros2_ws inside the
+# container, so `colcon build` writes build/ install/ log/ next to the
+# sources (all of them are git-ignored).
+#
+# The ASCII art is drawn into the attached terminal, so a TTY is required.
+#
+# Usage:
+#   docker compose build
+#   docker compose up -d ros2-dev
+#   docker compose exec ros2-dev bash -lc \
+#     'source /opt/ros/lyrical/setup.bash && \
+#      source /workspace/ros2_ws/install/setup.bash && \
+#      ros2 launch bad_apple_ros bad_apple.launch.py'
+#
+# Or simply:  ./src/bad_apple_ros/scripts/run_bad_apple.sh --audio
+# ==============================================================================
+
+services:
+  ros2-dev:
+    image: bad-apple-ros:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        - USER_UID=${BAD_APPLE_UID:-1000}
+        - USER_GID=${BAD_APPLE_GID:-1000}
+        - USER_NAME=${BAD_APPLE_USER:-rodep}
+
+    container_name: bad-apple-ros
+    stop_grace_period: 1s
+
+    volumes:
+      # The repository is the ROS 2 workspace.
+      - .:/workspace/ros2_ws
+
+    environment:
+      ROS_DISTRO: "lyrical"
+      # A dedicated domain id keeps this demo away from other ROS 2 systems
+      # running on the same machine.
+      ROS_DOMAIN_ID: "${ROS_DOMAIN_ID:-77}"
+      # Plain DDS: no Zenoh router required.
+      RMW_IMPLEMENTATION: "rmw_fastrtps_cpp"
+      HOME: "/home/${BAD_APPLE_USER:-rodep}"
+      TZ: "Asia/Tokyo"
+      RCUTILS_COLORIZED_OUTPUT: "1"
+      RCUTILS_LOGGING_USE_STDOUT: "1"
+
+    # The ASCII art is drawn into the attached terminal, so a TTY is needed.
+    tty: true
+    stdin_open: true
+    network_mode: host
+    ipc: host
+    pid: host

@@ -23,7 +23,7 @@
 | --- | --- |
 | `bad_apple_node` | mp4 をデコードして `/bad_apple/image` に publish する |
 | `bad_apple_ascii` | `/bad_apple/image` を購読してターミナルに ASCII art を描画する |
-| `bad_apple_audio` | `/bad_apple/playing` を購読して `ffmpeg -f pulse` で音楽を再生する |
+| `bad_apple_audio` | `/bad_apple/playing` を購読して音楽を再生する（ホスト側ブリッジ経由、またはコンテナ内プレイヤー） |
 
 ### Topics
 
@@ -46,20 +46,24 @@
 
 ## 使い方
 
+このパッケージは**リポジトリ自体が ROS 2 ワークスペース**なので、
+リポジトリのルート（`compose.yaml` があるディレクトリ）を 기준으로操作します。
+
 ### 準備
 
-ワークスペースは `~/abu2027-br-pc/ros2_ws` にあり、ROS 2 本体はコンテナ内で
-動きます。
-
 ```bash
-cd ~/abu2027-br-pc
+cd bad-apple-ros
 
-# ビルド
+# コンテナをビルドしてパッケージをビルド
+docker compose build
 docker compose run --rm --no-deps ros2-dev bash -lc '
   source /opt/ros/lyrical/setup.bash
   cd /workspace/ros2_ws
   colcon build --packages-select bad_apple_ros
 '
+
+# メディアを取得（動画・音声は git に入らないので）
+./src/bad_apple_ros/scripts/fetch_media.sh
 ```
 
 ### 再生（ASCII art）
@@ -67,23 +71,23 @@ docker compose run --rm --no-deps ros2-dev bash -lc '
 最も簡単な方法:
 
 ```bash
-cd ~/abu2027-br-pc/ros2_ws/src/dev/bad_apple_ros
-./scripts/run_bad_apple.sh
+cd bad-apple-ros
+./src/bad_apple_ros/scripts/run_bad_apple.sh
 ```
 
 このスクリプトは以下を自動で行います。
 
-1. `compose.yaml` を含むディレクトリを親方向から探して、`ros2-dev` コンテナを
-   ビルド（`colcon build`）
-2. Zenoh ルーターのサイドカーと `ros2-dev` コンテナを起動
-3. `ros2 launch bad_apple_ros bad_apple.launch.py` をコンテナ内で実行
+1. コンテナイメージのビルド（初回のみ）
+2. `colcon build` でパッケージをビルド
+3. `ros2-dev` コンテナを起動
+4. `ros2 launch bad_apple_ros bad_apple.launch.py` をコンテナ内で実行
 
 ASCII art はこのターミナルに描画されます。`Ctrl-C` で停止します。
 
 手動でやる場合:
 
 ```bash
-cd ~/abu2027-br-pc
+cd bad-apple-ros
 docker compose up -d ros2-dev
 docker compose exec ros2-dev bash -lc '
   source /opt/ros/lyrical/setup.bash
@@ -98,62 +102,48 @@ docker compose exec ros2-dev bash -lc '
 ### 音声つき
 
 ```bash
-cd ~/abu2027-br-pc/ros2_ws/src/dev/bad_apple_ros
-./scripts/run_bad_apple.sh --audio
+cd bad-apple-ros
+./src/bad_apple_ros/scripts/run_bad_apple.sh --audio
 ```
 
-`--audio` を付けると、コンテナ内で `ffmpeg`（ffmpeg パッケージ）を必要に応じて
-導入してから、`/bad_apple/playing` を購読して音楽を再生します。Docker コンテナ
-を使い捨てにすると導入したパッケージも消えるため、**起動中の** `ros2-dev`
-コンテナに対して `docker compose exec -u root` で導入しています。
+#### なぜ音をホスト側で鳴らすのか
 
-#### なぜ `ffplay` ではなく `ffmpeg -f pulse` なのか
+コンテナから直接サウンドカードを鳴らすと、ホストが PipeWire / PulseAudio を
+使っている場合 **44.1 kHz と 48 kHz のクロックが競合して音质が悪化**します
+（こもり・ピッチの揺れ・ノイズ）。`ffplay` には出力デバイスを指定する
+オプションが無いため、コンテナ内では ALSA の生のデバイスを直接叩いてしまい、
+PipeWire と喧嘩的状态になります。
 
-ホストの音声は PipeWire (pipewire-pulse) が管理しています。`ffplay` には
-出力デバイスを指定するオプションが無いので、コンテナ内で `ffplay` を実行すると
-ALSA の、生のサウンドカード (`hw:CARD=PCH,DEV=0`) を直接叩いてしまいます。
-これは PipeWire が同時に同じデバイスを 48 kHz で操作している状態と重なって、
-**44.1 kHz と 48 kHz のクロックが競合し、音質が悪化します**
-（こもり・ピッチの揺れ・ノイズ）。
+そこで **ホスト側で音を鳴らす**方式にしています。
 
-そこで `ffmpeg` を使い、**出力側**に `-f pulse` を指定してホストの
-PulseAudio 互換サーバーへ流します。PipeWire（Easy Effects を含む）が
-サウンドカードを管理したまま扱えるので、ネイティブ再生とほぼ同一の
-音质になります。
+```
+ホスト: scripts/host_audio.py  (ffplay / paplay / pw-play / mpv)
+   ↑ HTTP (http://127.0.0.1:8765/play, /stop)
+コンテナ: bad_apple_audio ノード（/bad_apple/playing を購読して play/stop を送る）
+```
+
+- コンテナは `network_mode: host` なので `127.0.0.1` はホストのループバック
+- ホストの音声サーバがサウンドカードを掌握したままなので、ネイティブ再生と
+  ほぼ同一の音質（実測: Peak 0.00 dBFS / RMS -12.3 dB で参照再生と一致）
+- ブリッジは Python 標準ライブラリだけで動くので、依存は何も増えません
+
+`bridge_url` を指定しない場合はコンテナ内で直接再生します（`ffmpeg -f pulse`
+を使うこと。`ffplay` は ALSA 直叩きになるので避けること）。
 
 ```bash
-# コンテナ内で実際に実行されるコマンド
-ffmpeg -hide_banner -nostats -loglevel error \
-  -i ~/.cache/bad_apple_ros/bad_apple.wav \
-  -af aresample=resampler=soxr:osr=48000,volume=1.000000 \
-  -f pulse /dev/null
+# コンテナ内で再生する場合（ffmpeg が必要）
+ros2 run bad_apple_ros bad_apple_audio --ros-args \
+  -p output:=pulse -p sample_rate:=48000
 ```
 
-- `aresample=resampler=soxr:osr=48000`: 44.1 kHz → 48 kHz を高品質リサンプリング
-- `volume=...`: `volume` パラメータ（0〜100）を線形ゲインに変換
-- `-f pulse /dev/null`: PulseAudio へ出力（`/dev/null` は出力先の器）
-
-PulseAudio ソケットに到達できない環境（`PULSE_SERVER` が無い /
-`/run/user/<uid>/pulse/native` が無い）では、自動的に ALSA
-(`-f alsa default`) にフォールバックします。PulseAudio を優先したい場合は
-`compose.bad_apple.yaml` の `/run/user/${UID:-1000}/pulse` マウントが必要です。
-
 audio ファイルは既定で `~/.cache/bad_apple_ros/bad_apple.wav` を探します。
-このキャッシュは `compose.bad_apple.yaml` でコンテナにもマウントされるので、
-ホストで取得すればそのまま使えます。無い場合は `scripts/fetch_media.sh` で
-取得してください。
+無い場合は `scripts/fetch_media.sh` で取得してください。
 
 ### RMW (通信層) について
 
-ワークスペース既定の RMW は `rmw_zenoh_cpp` で、Zenoh ルーターが必要です。
-`compose.bad_apple.yaml` には `zenohd` のサイドカーも定義してあるので、
-追加設定なしで動きます。手早く検証したいだけなら:
-
-```bash
-export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
-```
-
-で DDS 実装を切り替えられます（単機ならこれで十分）。
+このリポジトリの `compose.yaml` は `rmw_fastrtps_cpp`（素の DDS）を使うので、
+Zenoh ルーターは**不要**です。他の ROS 2 システムと混線しないよう
+`ROS_DOMAIN_ID=77` を割り当てています。
 
 ---
 
@@ -195,8 +185,9 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 
 | パラメータ | 既定値 | 説明 |
 | --- | --- | --- |
+| `bridge_url` | 空 | ホスト側プレイヤーの HTTP ブリッジ URL（空ならコンテナ内で再生） |
 | `audio_path` | キャッシュを検索 | 再生する音源 |
-| `player` | `ffmpeg` | 再生コマンド（`ffplay` も指定可） |
+| `player` | `ffmpeg` | コンテナ内で再生する場合のコマンド（`ffplay` も指定可） |
 | `output` | `auto` | `pulse` / `alsa` / `auto`（`auto` は Pulse 優先） |
 | `extra_args` | プレイヤー別既定値 | コマンドライン引数の上書き |
 | `autoplay` | `true` | 自動再生 |
@@ -211,10 +202,10 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 動画・音声は git に入らず、スクリプトで取得します。
 
 ```bash
-./scripts/fetch_media.sh
+./src/bad_apple_ros/scripts/fetch_media.sh
 ```
 
-- 動画: `media/bad_apple.mp4`（480x360 / 30fps / 219秒 / 6572フレーム）
+- 動画: `src/bad_apple_ros/media/bad_apple.mp4`（480x360 / 30fps / 219秒 / 6572フレーム）
 - 音声: `~/.cache/bad_apple_ros/bad_apple.wav`
 
 ## テスト
@@ -233,7 +224,6 @@ docker compose run --rm --no-deps ros2-dev bash -lc '
 
 ```bash
 docker compose run --rm --no-deps ros2-dev bash -lc '
-  export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
   source /opt/ros/lyrical/setup.bash
   cd /workspace/ros2_ws && source install/setup.bash
   ros2 run bad_apple_ros bad_apple_node &

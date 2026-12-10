@@ -3,25 +3,27 @@
 Plays the Bad Apple!! theme in sync with the video published by
 ``bad_apple_node``.
 
-It watches ``/bad_apple/playing`` and starts/stops the audio process to
-match.  The player is spawned as a child process so that stopping playback
-is immediate.
+It watches ``/bad_apple/playing`` and starts/stops the audio playback to
+match.
 
-The node is designed to run inside the ROS 2 container.  The container needs
-``ffmpeg`` (from the ffmpeg package) and access to a sound device, either
-through the host's PulseAudio/PipeWire socket or through ``/dev/snd``.
+Two playback modes are supported:
 
-Why ``ffmpeg`` and not ``ffplay``?
-    ``ffplay`` has no option to select the audio output device, so it always
-    opens the raw ALSA hardware.  When the host runs PipeWire, that means the
-    container drives the sound card directly *while* PipeWire is driving it
-    too: two different clocks (44100 Hz vs 48000 Hz) fight over the same
-    device and the result is distorted / warbling audio.
+``bridge_url`` (recommended)
+    The node only sends ``play`` / ``stop`` commands to a small HTTP server
+    that runs on the *host* (``scripts/host_audio.py``).  The sound is then
+    produced by the host's own audio stack (PipeWire / PulseAudio), which
+    gives the best possible quality and keeps the container completely out
+    of the audio device business.  The container uses ``network_mode: host``,
+    so ``http://127.0.0.1:8765`` reaches the host.
 
-    ``ffmpeg -f pulse`` (output side) sends the samples to the host's
-    PulseAudio-compatible server instead, so PipeWire (and Easy Effects)
-    keep control of the device and the sample-rate conversion is done by
-    libswresample.  This is the same path a native player would use.
+local player (fallback)
+    Without a bridge the node spawns a player inside the container.  Use
+    ``ffmpeg -f pulse`` (output side) instead of ``ffplay``: ``ffplay`` has
+    no option to select the audio output device, so it always opens the raw
+    ALSA hardware.  When the host runs PipeWire, the container would then
+    drive the sound card directly *while* PipeWire is driving it too: two
+    different clocks (44100 Hz vs 48000 Hz) fight over the same device and
+    the result is distorted / warbling audio.
 
     ros2 run bad_apple_ros bad_apple_audio --ros-args -p audio_path:=/path/to/wav
 """
@@ -34,6 +36,8 @@ import socket
 import subprocess
 import tempfile
 import threading
+import urllib.error
+import urllib.request
 
 import rclpy
 from rclpy.node import Node
@@ -136,6 +140,7 @@ class BadAppleAudio(Node):
         super().__init__('bad_apple_audio')
 
         self.declare_parameter('audio_path', find_audio_file())
+        self.declare_parameter('bridge_url', '')
         self.declare_parameter('player', 'ffmpeg')
         self.declare_parameter('extra_args', '')
         self.declare_parameter('output', 'auto')
@@ -145,6 +150,7 @@ class BadAppleAudio(Node):
         self.declare_parameter('resample', True)
 
         self.audio_path = self.get_parameter('audio_path').value
+        self.bridge_url = str(self.get_parameter('bridge_url').value or '').strip()
         self.player = self.get_parameter('player').value
         self.extra_args = self.get_parameter('extra_args').value
         self.autoplay = bool(self.get_parameter('autoplay').value)
@@ -158,7 +164,11 @@ class BadAppleAudio(Node):
         self.create_service(Trigger, '/bad_apple/audio_start', self._on_start)
         self.create_service(Trigger, '/bad_apple/audio_stop', self._on_stop)
 
-        if not self.audio_path:
+        if self.bridge_url:
+            self.get_logger().info(
+                f'using the host audio bridge at {self.bridge_url}'
+            )
+        elif not self.audio_path:
             self.get_logger().warn(
                 'no audio file found. Download one and pass '
                 '-p audio_path:=<file>, or set BAD_APPLE_AUDIO.'
@@ -230,8 +240,22 @@ class BadAppleAudio(Node):
         args = [executable] + extra + ['-volume', str(int(volume)), self.audio_path]
         return args
 
+    def _bridge_request(self, command):
+        """Send a play/stop command to the host side audio bridge."""
+        url = f'{self.bridge_url.rstrip("/")}/{command}'
+        try:
+            with urllib.request.urlopen(url, data=b'', timeout=5.0) as response:
+                body = response.read().decode('utf-8', 'replace')
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            self.get_logger().error(f'audio bridge request failed: {exc}')
+            return False
+        self.get_logger().info(f'audio bridge: {command} -> {body.strip()}')
+        return True
+
     def play(self):
         """Start audio playback.  Returns True if the player was launched."""
+        if self.bridge_url:
+            return self._bridge_request('play')
         if not self.audio_path:
             self.get_logger().error('audio_path is not set')
             return False
@@ -322,6 +346,9 @@ class BadAppleAudio(Node):
 
     def stop(self):
         """Stop audio playback."""
+        if self.bridge_url:
+            self._bridge_request('stop')
+            return
         if self._proc is None:
             return
         self._stopping = True
