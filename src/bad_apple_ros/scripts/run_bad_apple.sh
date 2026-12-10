@@ -47,6 +47,20 @@ done
 
 cd "${PROJECT_DIR}"
 
+# Kill the ROS nodes of an earlier session inside the container.
+#
+# NOTE: the names are written as "bad_apple""_node" so that the pattern
+# does not match this very command line.
+cleanup_nodes() {
+  docker compose -f "${COMPOSE_FILE}" exec ros2-dev bash -lc '
+    for name in bad_apple""_node bad_apple""_ascii bad_apple""_audio \
+                bad_apple.launch""py; do
+      pkill -TERM -f "$name" 2>/dev/null || true
+    done
+    exit 0
+  ' >/dev/null 2>&1 || true
+}
+
 # Build the container image once.
 if ! docker image inspect "${IMAGE}" >/dev/null 2>&1; then
   echo "building ${IMAGE} ..."
@@ -74,16 +88,28 @@ docker compose -f "${COMPOSE_FILE}" up -d ros2-dev
 # Clean up nodes that are still running from an earlier session (the
 # container keeps running between the demos, so a crashed session could
 # leave a second video publisher or audio player behind).
-#
-# NOTE: the names are written as "bad_apple""_node" so that the pattern
-# does not match this very command line.
-docker compose -f "${COMPOSE_FILE}" exec ros2-dev bash -lc '
-  for name in bad_apple""_node bad_apple""_ascii bad_apple""_audio \
-              bad_apple.launch""py; do
-    pkill -f "$name" 2>/dev/null || true
-  done
-  exit 0
-' || true
+cleanup_nodes
+
+EXEC_PID=""
+cleanup() {
+  cleanup_nodes
+  if [[ -n "${BRIDGE_URL:-}" ]]; then
+    # Stop the playback before the bridge goes away.
+    python3 -c "
+import urllib.request
+try:
+    urllib.request.urlopen('${BRIDGE_URL}/stop', data=b'', timeout=2)
+except Exception:
+    pass
+" 2>/dev/null || true
+  fi
+  if [[ -n "${BRIDGE_PID:-}" ]]; then
+    kill "${BRIDGE_PID}" 2>/dev/null || true
+  fi
+  if [[ -n "${EXEC_PID}" ]]; then
+    kill "${EXEC_PID}" 2>/dev/null || true
+  fi
+}
 
 if [[ "${WITH_AUDIO}" -eq 1 ]]; then
   # The bridge plays the audio on the host, so it needs the audio file.
@@ -117,15 +143,6 @@ finally:
   python3 "${SCRIPT_DIR}/host_audio.py" \
       --audio "${AUDIO_FILE}" --port "${BRIDGE_PORT}" &
   BRIDGE_PID=$!
-  EXEC_PID=""
-  cleanup() {
-    if [[ -n "${BRIDGE_PID}" ]]; then
-      kill "${BRIDGE_PID}" 2>/dev/null || true
-    fi
-    if [[ -n "${EXEC_PID}" ]]; then
-      kill "${EXEC_PID}" 2>/dev/null || true
-    fi
-  }
   trap cleanup EXIT
   trap 'cleanup; exit 130' INT TERM
 
@@ -160,9 +177,14 @@ urllib.request.urlopen('${BRIDGE_URL}/ping', timeout=0.5)
   EXEC_PID=$!
   wait "${EXEC_PID}" || true
 else
-  exec docker compose -f "${COMPOSE_FILE}" exec ros2-dev bash -lc '
+  trap cleanup EXIT
+  trap 'cleanup; exit 130' INT TERM
+
+  docker compose -f "${COMPOSE_FILE}" exec ros2-dev bash -lc '
     source /opt/ros/lyrical/setup.bash
     source /workspace/ros2_ws/install/setup.bash
     ros2 launch bad_apple_ros bad_apple.launch.py
-  '
+  ' &
+  EXEC_PID=$!
+  wait "${EXEC_PID}" || true
 fi

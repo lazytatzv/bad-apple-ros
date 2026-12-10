@@ -46,6 +46,17 @@ def die_with_parent():
     except Exception:
         pass
 
+
+# Spawning helper: it sets PR_SET_PDEATHSIG and then execs the real player,
+# so the player dies automatically when the bridge dies (the bridge itself
+# is killed with SIGKILL when its parent goes away, which would otherwise
+# leave an orphaned player behind).
+PLAYER_WRAPPER = (
+    'import ctypes, os, sys;'
+    'ctypes.CDLL("libc.so.6").prctl(1, 9, 0, 0, 0);'
+    'os.execvp(sys.argv[1], sys.argv[1:])'
+)
+
 # Players in the order they are tried.  The first one that exists is used.
 PLAYERS = (
     ['ffplay', '-nodisp', '-autoexit', '-loglevel', 'quiet'],
@@ -92,7 +103,8 @@ class AudioBridge:
                 return f'audio file not found: {self.audio_path}'
             try:
                 self._proc = subprocess.Popen(
-                    self._command + [self.audio_path],
+                    [sys.executable, '-c', PLAYER_WRAPPER]
+                    + self._command + [self.audio_path],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
