@@ -8,15 +8,32 @@ match.  The player is spawned as a child process so that stopping playback
 is immediate.
 
 The node is designed to run inside the ROS 2 container.  The container needs
-``ffplay`` (from ffmpeg) and access to a sound device, either through
-``/dev/snd`` or through the host's PulseAudio/PipeWire socket.
+``ffmpeg`` (from the ffmpeg package) and access to a sound device, either
+through the host's PulseAudio/PipeWire socket or through ``/dev/snd``.
+
+Why ``ffmpeg`` and not ``ffplay``?
+    ``ffplay`` has no option to select the audio output device, so it always
+    opens the raw ALSA hardware.  When the host runs PipeWire, that means the
+    container drives the sound card directly *while* PipeWire is driving it
+    too: two different clocks (44100 Hz vs 48000 Hz) fight over the same
+    device and the result is distorted / warbling audio.
+
+    ``ffmpeg -f pulse`` (output side) sends the samples to the host's
+    PulseAudio-compatible server instead, so PipeWire (and Easy Effects)
+    keep control of the device and the sample-rate conversion is done by
+    libswresample.  This is the same path a native player would use.
 
     ros2 run bad_apple_ros bad_apple_audio --ros-args -p audio_path:=/path/to/wav
 """
 
+import ctypes
 import os
 import shutil
+import signal
+import socket
 import subprocess
+import tempfile
+import threading
 
 import rclpy
 from rclpy.node import Node
@@ -27,6 +44,37 @@ AUDIO_URL = (
     'https://raw.githubusercontent.com/ShinniUwU/BadAppleKT/main/'
     'src/main/kotlin/bad_apple.wav'
 )
+
+# Default command line arguments per player.  ``extra_args`` overrides them.
+PLAYER_DEFAULT_ARGS = {
+    'ffmpeg': '-hide_banner -nostats -loglevel error',
+    'ffplay': '-nodisp -autoexit -loglevel quiet',
+}
+
+# The host's PipeWire/PipeWire-pulse server runs at 48 kHz.  Resampling the
+# 44.1 kHz source with soxr keeps the audio clean.
+DEFAULT_SAMPLE_RATE = 48000
+
+_PR_SET_PDEATHSIG = 1
+
+
+def _child_setup():
+    """Make the player die together with this node.
+
+    The player is started in its own session so that a stray ``Ctrl-C`` in
+    the terminal does not kill it halfway, and ``PR_SET_PDEATHSIG`` makes
+    the kernel terminate it if this node dies unexpectedly (otherwise a
+    muted player would keep running in the background).
+    """
+    try:
+        os.setsid()
+    except OSError:
+        pass
+    try:
+        libc = ctypes.CDLL('libc.so.6', use_errno=True)
+        libc.prctl(_PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+    except Exception:
+        pass
 
 
 def find_audio_file():
@@ -48,6 +96,39 @@ def find_audio_file():
     return ''
 
 
+def pulse_socket_path():
+    """Return the path of the PulseAudio/PipeWire socket, if any."""
+    server = os.environ.get('PULSE_SERVER')
+    if server:
+        if server.startswith('unix:'):
+            return server[len('unix:'):]
+        # TCP based servers are not reachable from the container setup.
+        return ''
+    try:
+        uid = os.getuid()
+    except AttributeError:  # pragma: no cover - non POSIX
+        return ''
+    return f'/run/user/{uid}/pulse/native'
+
+
+def pulse_available():
+    """Return True when the host's PulseAudio socket can be connected to."""
+    path = pulse_socket_path()
+    if not path or not path.startswith('/'):
+        return False
+    if not os.path.exists(path):
+        return False
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.settimeout(1.0)
+        sock.connect(path)
+        return True
+    except OSError:
+        return False
+    finally:
+        sock.close()
+
+
 class BadAppleAudio(Node):
     """Plays the Bad Apple!! theme alongside the published video."""
 
@@ -55,10 +136,13 @@ class BadAppleAudio(Node):
         super().__init__('bad_apple_audio')
 
         self.declare_parameter('audio_path', find_audio_file())
-        self.declare_parameter('player', 'ffplay')
-        self.declare_parameter('extra_args', '-nodisp -autoexit -loglevel quiet')
+        self.declare_parameter('player', 'ffmpeg')
+        self.declare_parameter('extra_args', '')
+        self.declare_parameter('output', 'auto')
         self.declare_parameter('autoplay', True)
         self.declare_parameter('volume', 100)
+        self.declare_parameter('sample_rate', DEFAULT_SAMPLE_RATE)
+        self.declare_parameter('resample', True)
 
         self.audio_path = self.get_parameter('audio_path').value
         self.player = self.get_parameter('player').value
@@ -66,7 +150,9 @@ class BadAppleAudio(Node):
         self.autoplay = bool(self.get_parameter('autoplay').value)
 
         self._proc = None
+        self._stderr_file = None
         self._playing = False
+        self._stopping = False
 
         self.create_subscription(Bool, '/bad_apple/playing', self._on_playing, 10)
         self.create_service(Trigger, '/bad_apple/audio_start', self._on_start)
@@ -104,6 +190,46 @@ class BadAppleAudio(Node):
         response.message = 'audio stopped'
         return response
 
+    def _output_mode(self):
+        """Return 'pulse' or 'alsa' for the given ``output`` parameter."""
+        requested = str(self.get_parameter('output').value).lower()
+        if requested in ('pulse', 'alsa'):
+            return requested
+        # auto: prefer the host's audio server, fall back to raw ALSA.
+        if pulse_available():
+            return 'pulse'
+        return 'alsa'
+
+    def _build_command(self, executable, mode):
+        """Build the player command line."""
+        player = os.path.basename(executable)
+        extra = self.extra_args.split()
+        if not extra:
+            extra = PLAYER_DEFAULT_ARGS.get(player, '').split()
+
+        volume = float(self.get_parameter('volume').value)
+
+        if player == 'ffmpeg':
+            args = [executable] + extra + ['-i', self.audio_path]
+
+            filters = []
+            if bool(self.get_parameter('resample').value):
+                rate = int(self.get_parameter('sample_rate').value)
+                filters.append(f'aresample=resampler=soxr:osr={rate}')
+            # ffplay's -volume 100 means "unity gain"; map it to the same.
+            filters.append(f'volume={volume / 100.0:.6f}')
+            args += ['-af', ','.join(filters)]
+
+            if mode == 'pulse':
+                args += ['-f', 'pulse', '/dev/null']
+            else:
+                args += ['-f', 'alsa', 'default']
+            return args
+
+        # ffplay and friends.
+        args = [executable] + extra + ['-volume', str(int(volume)), self.audio_path]
+        return args
+
     def play(self):
         """Start audio playback.  Returns True if the player was launched."""
         if not self.audio_path:
@@ -117,35 +243,103 @@ class BadAppleAudio(Node):
             self.get_logger().error(f'player {self.player!r} not found')
             return False
 
-        args = [executable]
-        args += self.extra_args.split()
-        args += ['-volume', str(self.get_parameter('volume').value)]
-        args += [self.audio_path]
+        mode = self._output_mode()
+        args = self._build_command(executable, mode)
 
-        self.get_logger().info(f'starting audio: {" ".join(args)}')
+        self.get_logger().info(f'starting audio ({mode}): {" ".join(args)}')
+
+        try:
+            err_file = tempfile.TemporaryFile(mode='w+b')
+        except OSError:
+            err_file = None
+        self._stderr_file = err_file
+
         try:
             self._proc = subprocess.Popen(
                 args,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=err_file if err_file is not None else subprocess.DEVNULL,
+                preexec_fn=_child_setup,
             )
         except OSError as exc:
             self.get_logger().error(f'failed to start player: {exc}')
             self._proc = None
+            self._close_stderr()
             return False
+
+        self._stopping = False
+        threading.Thread(target=self._watch, daemon=True).start()
         return True
+
+    def _watch(self):
+        """Wait for the player to exit and report failures."""
+        proc = self._proc
+        if proc is None:
+            return
+        code = proc.wait()
+        if code != 0 and not self._stopping:
+            message = self._read_stderr()
+            self.get_logger().error(
+                f'player exited with code {code}'
+                + (f': {message}' if message else '')
+            )
+
+    def _read_stderr(self):
+        if self._stderr_file is None:
+            return ''
+        try:
+            self._stderr_file.seek(0)
+            data = self._stderr_file.read().decode('utf-8', 'replace').strip()
+        except (OSError, ValueError):
+            return ''
+        return data[-500:]
+
+    def _close_stderr(self):
+        if self._stderr_file is not None:
+            try:
+                self._stderr_file.close()
+            except OSError:
+                pass
+            self._stderr_file = None
+
+    def _signal_player(self, proc, sig):
+        """Send a signal to the player (and its group, if it has one)."""
+        try:
+            pgid = os.getpgid(proc.pid)
+        except OSError:
+            pgid = None
+        if pgid is not None and pgid == proc.pid:
+            # The child called setsid(), so it leads its own group.
+            try:
+                os.killpg(pgid, sig)
+                return
+            except OSError:
+                pass
+        try:
+            proc.send_signal(sig)
+        except OSError:
+            pass
 
     def stop(self):
         """Stop audio playback."""
         if self._proc is None:
             return
-        if self._proc.poll() is None:
-            self._proc.terminate()
+        self._stopping = True
+        proc = self._proc
+        if proc.poll() is None:
+            self._signal_player(proc, signal.SIGTERM)
             try:
-                self._proc.wait(timeout=2.0)
+                proc.wait(timeout=1.5)
             except subprocess.TimeoutExpired:
-                self._proc.kill()
+                # ffmpeg only reacts to SIGTERM between write chunks, so make
+                # sure it really goes away.
+                self._signal_player(proc, signal.SIGKILL)
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    pass
         self._proc = None
+        self._close_stderr()
 
 
 def main(args=None):

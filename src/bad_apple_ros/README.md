@@ -23,7 +23,7 @@
 | --- | --- |
 | `bad_apple_node` | mp4 をデコードして `/bad_apple/image` に publish する |
 | `bad_apple_ascii` | `/bad_apple/image` を購読してターミナルに ASCII art を描画する |
-| `bad_apple_audio` | `/bad_apple/playing` を購読して `ffplay` で音楽を再生する |
+| `bad_apple_audio` | `/bad_apple/playing` を購読して `ffmpeg -f pulse` で音楽を再生する |
 
 ### Topics
 
@@ -97,19 +97,46 @@ docker compose exec ros2-dev bash -lc '
 
 ### 音声つき
 
-コンテナにはサウンドカードが直接は見えないので、`/dev/snd` と PulseAudio
-ソケットをマウントする override ファイルを用意しています。
-
 ```bash
-# 音声つきで再生（ffplay が無い場合は自動で導入します）
 cd ~/abu2027-br-pc/ros2_ws/src/dev/bad_apple_ros
 ./scripts/run_bad_apple.sh --audio
 ```
 
-`--audio` を付けると、コンテナ内で `ffplay`（ffmpeg パッケージ）を必要に応じて
+`--audio` を付けると、コンテナ内で `ffmpeg`（ffmpeg パッケージ）を必要に応じて
 導入してから、`/bad_apple/playing` を購読して音楽を再生します。Docker コンテナ
 を使い捨てにすると導入したパッケージも消えるため、**起動中の** `ros2-dev`
 コンテナに対して `docker compose exec -u root` で導入しています。
+
+#### なぜ `ffplay` ではなく `ffmpeg -f pulse` なのか
+
+ホストの音声は PipeWire (pipewire-pulse) が管理しています。`ffplay` には
+出力デバイスを指定するオプションが無いので、コンテナ内で `ffplay` を実行すると
+ALSA の、生のサウンドカード (`hw:CARD=PCH,DEV=0`) を直接叩いてしまいます。
+これは PipeWire が同時に同じデバイスを 48 kHz で操作している状態と重なって、
+**44.1 kHz と 48 kHz のクロックが競合し、音質が悪化します**
+（こもり・ピッチの揺れ・ノイズ）。
+
+そこで `ffmpeg` を使い、**出力側**に `-f pulse` を指定してホストの
+PulseAudio 互換サーバーへ流します。PipeWire（Easy Effects を含む）が
+サウンドカードを管理したまま扱えるので、ネイティブ再生とほぼ同一の
+音质になります。
+
+```bash
+# コンテナ内で実際に実行されるコマンド
+ffmpeg -hide_banner -nostats -loglevel error \
+  -i ~/.cache/bad_apple_ros/bad_apple.wav \
+  -af aresample=resampler=soxr:osr=48000,volume=1.000000 \
+  -f pulse /dev/null
+```
+
+- `aresample=resampler=soxr:osr=48000`: 44.1 kHz → 48 kHz を高品質リサンプリング
+- `volume=...`: `volume` パラメータ（0〜100）を線形ゲインに変換
+- `-f pulse /dev/null`: PulseAudio へ出力（`/dev/null` は出力先の器）
+
+PulseAudio ソケットに到達できない環境（`PULSE_SERVER` が無い /
+`/run/user/<uid>/pulse/native` が無い）では、自動的に ALSA
+(`-f alsa default`) にフォールバックします。PulseAudio を優先したい場合は
+`compose.bad_apple.yaml` の `/run/user/${UID:-1000}/pulse` マウントが必要です。
 
 audio ファイルは既定で `~/.cache/bad_apple_ros/bad_apple.wav` を探します。
 このキャッシュは `compose.bad_apple.yaml` でコンテナにもマウントされるので、
@@ -169,9 +196,13 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 | パラメータ | 既定値 | 説明 |
 | --- | --- | --- |
 | `audio_path` | キャッシュを検索 | 再生する音源 |
-| `player` | `ffplay` | 再生コマンド |
+| `player` | `ffmpeg` | 再生コマンド（`ffplay` も指定可） |
+| `output` | `auto` | `pulse` / `alsa` / `auto`（`auto` は Pulse 優先） |
+| `extra_args` | プレイヤー別既定値 | コマンドライン引数の上書き |
 | `autoplay` | `true` | 自動再生 |
-| `volume` | `100` | 音量 |
+| `volume` | `100` | 音量（0〜100、100 が原音量） |
+| `sample_rate` | `48000` | PulseAudio 出力のサンプリング周波数 [Hz] |
+| `resample` | `true` | soxr で高品質リサンプリングする |
 
 ---
 

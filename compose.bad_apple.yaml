@@ -2,9 +2,10 @@
 # Bad Apple!! demo overrides
 #
 # Adds the pieces needed to run the Bad Apple!! demo:
-#   * /dev/snd so that ffplay can reach the sound card
+#   * /dev/snd so that ffmpeg can fall back to the raw sound card
 #   * the user's PipeWire/PulseAudio socket so that the container can play
-#     through the host's audio server when a raw device is not accessible
+#     through the host's audio server (the default, and the good sounding
+#     path: `ffmpeg -f pulse`)
 #
 # The workspace uses rmw_zenoh_cpp by default, which needs a Zenoh router.
 # The `zenohd` sidecar below provides one so that the demo works without any
