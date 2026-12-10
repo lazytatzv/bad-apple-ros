@@ -36,7 +36,11 @@ services:
         - USER_GID=${BAD_APPLE_GID:-1000}
         - USER_NAME=${BAD_APPLE_USER:-rodep}
 
-    container_name: bad-apple-ros
+    # NOTE: no fixed "container_name" here on purpose.  A hard coded name
+    # makes the startup fail with
+    #   "Conflict. The container name ... is already in use"
+    # when a container from an earlier session is still around.  Compose
+    # generates a unique name instead (e.g. bad-apple-ros-ros2-dev-1).
     stop_grace_period: 1s
 
     volumes:

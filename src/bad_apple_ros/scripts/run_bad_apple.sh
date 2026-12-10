@@ -60,6 +60,15 @@ docker compose -f "${COMPOSE_FILE}" run --rm --no-deps ros2-dev bash -lc '
   colcon build --packages-select bad_apple_ros
 '
 
+# Pre-flight cleanup:
+#
+# 1) Remove the container of an older version of this repository, which used
+#    the fixed name "bad-apple-ros".  With that name still taken, "up" fails
+#    with "Conflict. The container name ... is already in use".
+# 2) Recreate our own container so that a half dead one cannot block us.
+docker rm -f bad-apple-ros >/dev/null 2>&1 || true
+docker compose -f "${COMPOSE_FILE}" rm -sf ros2-dev >/dev/null 2>&1 || true
+
 docker compose -f "${COMPOSE_FILE}" up -d ros2-dev
 
 # Clean up nodes that are still running from an earlier session (the
