@@ -35,8 +35,7 @@ PROJECT_DIR="$(find_project_root)"
 COMPOSE_FILE="${PROJECT_DIR}/compose.yaml"
 IMAGE="bad-apple-ros:latest"
 AUDIO_FILE="${HOME}/.cache/bad_apple_ros/bad_apple.wav"
-BRIDGE_PORT="${BAD_APPLE_BRIDGE_PORT:-8765}"
-BRIDGE_URL="http://127.0.0.1:${BRIDGE_PORT}"
+BRIDGE_PORT_START="${BAD_APPLE_BRIDGE_PORT:-8765}"
 
 WITH_AUDIO=0
 for arg in "$@"; do
@@ -63,6 +62,20 @@ docker compose -f "${COMPOSE_FILE}" run --rm --no-deps ros2-dev bash -lc '
 
 docker compose -f "${COMPOSE_FILE}" up -d ros2-dev
 
+# Clean up nodes that are still running from an earlier session (the
+# container keeps running between the demos, so a crashed session could
+# leave a second video publisher or audio player behind).
+#
+# NOTE: the names are written as "bad_apple""_node" so that the pattern
+# does not match this very command line.
+docker compose -f "${COMPOSE_FILE}" exec ros2-dev bash -lc '
+  for name in bad_apple""_node bad_apple""_ascii bad_apple""_audio \
+              bad_apple.launch""py; do
+    pkill -f "$name" 2>/dev/null || true
+  done
+  exit 0
+' || true
+
 if [[ "${WITH_AUDIO}" -eq 1 ]]; then
   # The bridge plays the audio on the host, so it needs the audio file.
   if [[ ! -f "${AUDIO_FILE}" ]]; then
@@ -71,21 +84,59 @@ if [[ "${WITH_AUDIO}" -eq 1 ]]; then
     exit 1
   fi
 
+  # Pick a free port (an earlier session may still hold the default one).
+  BRIDGE_PORT=""
+  for candidate in $(seq "$((BRIDGE_PORT_START))" "$((BRIDGE_PORT_START + 20))"); do
+    if python3 -c "
+import socket, sys
+s = socket.socket()
+try:
+    s.bind(('127.0.0.1', int(sys.argv[1])))
+finally:
+    s.close()
+" "${candidate}" 2>/dev/null; then
+      BRIDGE_PORT="${candidate}"
+      break
+    fi
+  done
+  if [[ -z "${BRIDGE_PORT}" ]]; then
+    echo "error: no free port for the audio bridge" >&2
+    exit 1
+  fi
+  BRIDGE_URL="http://127.0.0.1:${BRIDGE_PORT}"
+
   python3 "${SCRIPT_DIR}/host_audio.py" \
       --audio "${AUDIO_FILE}" --port "${BRIDGE_PORT}" &
   BRIDGE_PID=$!
-  cleanup_bridge() { kill "${BRIDGE_PID}" 2>/dev/null || true; }
-  trap cleanup_bridge EXIT
-  trap 'cleanup_bridge; exit 130' INT TERM
+  EXEC_PID=""
+  cleanup() {
+    if [[ -n "${BRIDGE_PID}" ]]; then
+      kill "${BRIDGE_PID}" 2>/dev/null || true
+    fi
+    if [[ -n "${EXEC_PID}" ]]; then
+      kill "${EXEC_PID}" 2>/dev/null || true
+    fi
+  }
+  trap cleanup EXIT
+  trap 'cleanup; exit 130' INT TERM
 
-  # Wait until the bridge is up.
-  for _ in $(seq 1 50); do
-    if python3 -c "import urllib.request; urllib.request.urlopen('${BRIDGE_URL}/ping', timeout=1)" 2>/dev/null; then
+  # Wait until the bridge is up (and give up if it died).
+  for _ in $(seq 1 40); do
+    if ! kill -0 "${BRIDGE_PID}" 2>/dev/null; then
+      echo "error: the audio bridge failed to start" >&2
+      exit 1
+    fi
+    if python3 -c "
+import urllib.request
+urllib.request.urlopen('${BRIDGE_URL}/ping', timeout=0.5)
+" 2>/dev/null; then
       break
     fi
     sleep 0.2
   done
 
+  # Run the compose exec in the background so that the trap above can react
+  # to Ctrl-C immediately.
   docker compose -f "${COMPOSE_FILE}" exec ros2-dev bash -lc "
     source /opt/ros/lyrical/setup.bash
     source /workspace/ros2_ws/install/setup.bash
@@ -96,7 +147,9 @@ if [[ "${WITH_AUDIO}" -eq 1 ]]; then
     trap 'kill -TERM \${AUDIO_PID} 2>/dev/null' EXIT INT TERM
     sleep 1
     ros2 launch bad_apple_ros bad_apple.launch.py
-  "
+  " &
+  EXEC_PID=$!
+  wait "${EXEC_PID}" || true
 else
   exec docker compose -f "${COMPOSE_FILE}" exec ros2-dev bash -lc '
     source /opt/ros/lyrical/setup.bash

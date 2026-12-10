@@ -17,6 +17,7 @@ Only the Python standard library is required.
 """
 
 import argparse
+import ctypes
 import http.server
 import json
 import os
@@ -25,10 +26,25 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 
 DEFAULT_AUDIO = os.path.join(
     os.path.expanduser('~'), '.cache', 'bad_apple_ros', 'bad_apple.wav'
 )
+DEFAULT_PID_FILE = os.path.join(
+    os.path.expanduser('~'), '.cache', 'bad_apple_ros', 'host_audio.pid'
+)
+
+_PR_SET_PDEATHSIG = 1
+
+
+def die_with_parent():
+    """Ask the kernel to kill this process when its parent goes away."""
+    try:
+        libc = ctypes.CDLL('libc.so.6', use_errno=True)
+        libc.prctl(_PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+    except Exception:
+        pass
 
 # Players in the order they are tried.  The first one that exists is used.
 PLAYERS = (
@@ -141,18 +157,51 @@ def make_handler(bridge):
     return Handler
 
 
+def kill_stale_instance(pid_file):
+    """Stop a bridge that is still running from an earlier session."""
+    try:
+        with open(pid_file, encoding='utf-8') as handle:
+            pid = int(handle.read().strip())
+    except (OSError, ValueError):
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return
+    for _ in range(20):
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            break
+        time.sleep(0.1)
+    else:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--audio', default=DEFAULT_AUDIO,
                         help='audio file to play')
     parser.add_argument('--port', type=int, default=8765,
                         help='TCP port to listen on')
+    parser.add_argument('--pid-file', default=DEFAULT_PID_FILE,
+                        help='file that stores the pid of this bridge')
     args = parser.parse_args()
 
+    die_with_parent()
     bridge = AudioBridge(args.audio)
-    server = http.server.ThreadingHTTPServer(
-        ('127.0.0.1', args.port), make_handler(bridge)
-    )
+
+    try:
+        server = http.server.ThreadingHTTPServer(
+            ('127.0.0.1', args.port), make_handler(bridge)
+        )
+    except OSError as exc:
+        print(f'error: cannot listen on port {args.port}: {exc}',
+              file=sys.stderr)
+        return 1
     server.daemon_threads = True
 
     def shutdown(*_):
@@ -162,6 +211,14 @@ def main():
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
 
+    try:
+        os.makedirs(os.path.dirname(args.pid_file), exist_ok=True)
+        kill_stale_instance(args.pid_file)
+        with open(args.pid_file, 'w', encoding='utf-8') as handle:
+            handle.write(str(os.getpid()))
+    except OSError:
+        pass
+
     print(f'host audio bridge listening on http://127.0.0.1:{args.port}')
     print(f'player: {bridge.describe()}')
     sys.stdout.flush()
@@ -170,7 +227,12 @@ def main():
         server.serve_forever()
     finally:
         bridge.stop()
+        try:
+            os.remove(args.pid_file)
+        except OSError:
+            pass
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
