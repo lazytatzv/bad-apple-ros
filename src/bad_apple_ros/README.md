@@ -84,6 +84,11 @@ cd bad-apple-ros
 
 ASCII art はこのターミナルに描画されます。`Ctrl-C` で停止します。
 
+`ros2 launch` は標準で各行に `[bad_apple_ascii-2] ` という前缀を付けるため、
+launch ファイルでは `output_format='{line}'` を指定して前缀を消しています
+（前置文字列が付くと ASCII art の位置がずれるため）。また、コンテナ側は TTY を要求せず
+`docker compose exec -T` で動くため、TTY を持たない環境でも起動できます。
+
 手動でやる場合:
 
 ```bash

@@ -59,8 +59,14 @@ services:
       RCUTILS_COLORIZED_OUTPUT: "1"
       RCUTILS_LOGGING_USE_STDOUT: "1"
 
-    # The ASCII art is drawn into the attached terminal, so a TTY is needed.
-    tty: true
+    # NOTE: no "tty: true" here on purpose.  With it, "docker compose exec"
+    # insists on a pseudo TTY and aborts with
+    #   "cannot attach stdin to a TTY-enabled container because stdin is
+    #    not a terminal"
+    # whenever the script is not started from a terminal (or when the exec
+    # runs in the background).  The ASCII art is plain text with ANSI
+    # escapes, so it works fine without a TTY; the terminal size is passed
+    # in explicitly (COLUMNS / LINES) by run_bad_apple.sh.
     stdin_open: true
     network_mode: host
     ipc: host

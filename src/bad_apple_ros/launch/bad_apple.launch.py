@@ -67,6 +67,9 @@ def generate_launch_description():
             executable='bad_apple_ascii',
             name='bad_apple_ascii',
             output='screen',
+            # "ros2 launch" prefixes every output line with
+            # "[bad_apple_ascii-2] " by default, which breaks the ASCII art.
+            output_format='{line}',
             parameters=[{
                 'width': ParameterValue(width, value_type=int),
                 'invert': ParameterValue(invert, value_type=bool),
