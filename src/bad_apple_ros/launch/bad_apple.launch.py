@@ -1,23 +1,48 @@
 """Launch file for the Bad Apple!! ROS 2 demo.
 
-Starts the video publisher and the ASCII renderer.  The audio player runs on
-the host, so it is started separately (see the README).
+Starts the video publisher, the drawing arm (with its own URDF, TF tree and
+control pipeline) and the telemetry dashboard.  The classic ASCII renderer
+and RViz are optional.
+
+    ros2 launch bad_apple_ros bad_apple.launch.py
+    ros2 launch bad_apple_ros bad_apple.launch.py ascii:=true rviz:=true
 """
 
+import os
+from typing import List
+
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
+from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
+    share = get_package_share_directory('bad_apple_ros')
+    urdf_path = os.path.join(share, 'urdf', 'bad_apple_arm.urdf')
+    rviz_config = os.path.join(share, 'config', 'bad_apple.rviz')
+
+    with open(urdf_path, 'r', encoding='utf-8') as handle:
+        robot_description = handle.read()
+
     media_path = LaunchConfiguration('media_path')
     width = LaunchConfiguration('width')
     invert = LaunchConfiguration('invert')
     loop = LaunchConfiguration('loop')
     autoplay = LaunchConfiguration('autoplay')
     publish_rate = LaunchConfiguration('publish_rate')
+    ascii_view = LaunchConfiguration('ascii')
+    robot = LaunchConfiguration('robot')
+    dashboard = LaunchConfiguration('dashboard')
+    rviz = LaunchConfiguration('rviz')
+    workspace_origin = LaunchConfiguration('workspace_origin')
+    workspace_size = LaunchConfiguration('workspace_size')
+    max_velocity = LaunchConfiguration('max_velocity')
+    max_acceleration = LaunchConfiguration('max_acceleration')
+    joint_velocity_limit = LaunchConfiguration('joint_velocity_limit')
 
     return LaunchDescription([
         DeclareLaunchArgument(
@@ -50,6 +75,55 @@ def generate_launch_description():
             default_value='30.0',
             description='Image publish rate in Hz.',
         ),
+        DeclareLaunchArgument(
+            'ascii',
+            default_value='false',
+            description='Also render the classic ASCII art in the terminal.',
+        ),
+        DeclareLaunchArgument(
+            'robot',
+            default_value='true',
+            description='Run the drawing arm controller.',
+        ),
+        DeclareLaunchArgument(
+            'dashboard',
+            default_value='true',
+            description='Show the control telemetry dashboard.',
+        ),
+        DeclareLaunchArgument(
+            'rviz',
+            default_value='false',
+            description='Open RViz with the robot, the TF tree and the path.',
+        ),
+        DeclareLaunchArgument(
+            'workspace_origin',
+            default_value='[0.22, 0.10]',
+            description='Lower left corner of the drawing workspace [m].',
+        ),
+        DeclareLaunchArgument(
+            'workspace_size',
+            default_value='[0.40, 0.32]',
+            description='Size of the drawing workspace [m].',
+        ),
+        DeclareLaunchArgument(
+            'max_velocity',
+            default_value='0.10',
+            description='Maximum tool speed [m/s].',
+        ),
+        DeclareLaunchArgument(
+            'max_acceleration',
+            default_value='0.40',
+            description='Maximum tool acceleration [m/s^2].',
+        ),
+        DeclareLaunchArgument(
+            'joint_velocity_limit',
+            default_value='2.0',
+            description='Maximum joint velocity [rad/s].',
+        ),
+
+        # ------------------------------------------------------------------
+        # Video publisher
+        # ------------------------------------------------------------------
         Node(
             package='bad_apple_ros',
             executable='bad_apple_node',
@@ -61,6 +135,47 @@ def generate_launch_description():
                 'autoplay': ParameterValue(autoplay, value_type=bool),
                 'publish_rate': ParameterValue(publish_rate, value_type=float),
             }],
+        ),
+
+        # ------------------------------------------------------------------
+        # Robot: description, TF tree and controller
+        # ------------------------------------------------------------------
+        Node(
+            package='robot_state_publisher',
+            executable='robot_state_publisher',
+            name='robot_state_publisher',
+            output='screen',
+            parameters=[{'robot_description': robot_description}],
+            condition=IfCondition(robot),
+        ),
+        Node(
+            package='bad_apple_ros',
+            executable='bad_apple_arm',
+            name='bad_apple_arm',
+            output='screen',
+            parameters=[{
+                'workspace_origin': ParameterValue(
+                    workspace_origin, value_type=List[float]),
+                'workspace_size': ParameterValue(
+                    workspace_size, value_type=List[float]),
+                'max_velocity': ParameterValue(max_velocity, value_type=float),
+                'max_acceleration': ParameterValue(
+                    max_acceleration, value_type=float),
+                'joint_velocity_limit': ParameterValue(
+                    joint_velocity_limit, value_type=float),
+            }],
+            condition=IfCondition(robot),
+        ),
+
+        # ------------------------------------------------------------------
+        # Control room view
+        # ------------------------------------------------------------------
+        Node(
+            package='bad_apple_ros',
+            executable='bad_apple_dashboard',
+            name='bad_apple_dashboard',
+            output='screen',
+            condition=IfCondition(dashboard),
         ),
         Node(
             package='bad_apple_ros',
@@ -74,5 +189,18 @@ def generate_launch_description():
                 'width': ParameterValue(width, value_type=int),
                 'invert': ParameterValue(invert, value_type=bool),
             }],
+            condition=IfCondition(ascii_view),
+        ),
+
+        # ------------------------------------------------------------------
+        # 3D view
+        # ------------------------------------------------------------------
+        Node(
+            package='rviz2',
+            executable='rviz2',
+            name='rviz2',
+            output='screen',
+            arguments=['-d', rviz_config],
+            condition=IfCondition(rviz),
         ),
     ])

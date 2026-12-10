@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+"""Entry point for the Bad Apple!! control telemetry dashboard."""
+
+import sys
+
+from bad_apple_ros.bad_apple_dashboard import main
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,8 +1,9 @@
 # ==============================================================================
-# Bad Apple!! ROS 2
+# Bad Apple!! ROS 2 — Draw Bot
 #
 # Publishes the Bad Apple!! music video as `sensor_msgs/Image` messages and
-# renders it as ASCII art in a terminal.
+# lets a three degree of freedom robot arm draw the character on a sheet of
+# paper (URDF, TF, path planning, inverse kinematics, state estimation).
 #
 #   ros2 launch bad_apple_ros bad_apple.launch.py
 #
@@ -10,10 +11,14 @@
 # workspace) while the node implementations stay in Python.
 # ==============================================================================
 
-# Bad Apple!! ROS 2
+# Bad Apple!! ROS 2 — Draw Bot
 
-`Bad Apple!!` を ROS 2 で流すパッケージ。動画を `sensor_msgs/Image` に publish
-し、購読するノードがターミナルに ASCII art として描画します。
+`Bad Apple!!` を **ROS 2 ロボット制御**として流すパッケージ。
+動画を `sensor_msgs/Image` に publish し、3 自由度のアームが紙に
+キャラクターの輪郭を描きます。
+
+ASCII art はオプション（`ascii:=true`）として残していますが、既定の
+表示はロボット制御のダッシュボードです。
 
 ---
 
@@ -22,8 +27,11 @@
 | ノード | 役割 |
 | --- | --- |
 | `bad_apple_node` | mp4 をデコードして `/bad_apple/image` に publish する |
-| `bad_apple_ascii` | `/bad_apple/image` を購読してターミナルに ASCII art を描画する |
+| `bad_apple_arm` | 知覚 → 軌跡 → 逆運動学 → 関節制御。`/joint_states` と TF・経路・テレメトリを publish |
+| `bad_apple_dashboard` | 制御テレメトリと ROS 2 グラフをリアルタイムにターミナル表示 |
+| `bad_apple_ascii` | （オプション）`/bad_apple/image` を ASCII art として描画 |
 | `bad_apple_audio` | `/bad_apple/playing` を購読して音楽を再生する（ホスト側ブリッジ経由、またはコンテナ内プレイヤー） |
+| `robot_state_publisher` | URDF から `/robot_description` と TF ツリーを publish |
 
 ### Topics
 
@@ -31,6 +39,13 @@
 | --- | --- | --- |
 | `/bad_apple/image` | `sensor_msgs/Image` | 映像フレーム（既定は `mono8`） |
 | `/bad_apple/playing` | `std_msgs/Bool` | 再生中フラグ（音声ノードが購読） |
+| `/joint_states` | `sensor_msgs/JointState` | 標準の関節状態（`robot_state_publisher` が TF に変換） |
+| `/bad_apple/arm/joint_states` | `sensor_msgs/JointState` | アームの関節状態（コピー） |
+| `/bad_apple/arm/pose` | `geometry_msgs/PoseStamped` | ペン先の実際の位置・姿勢 |
+| `/bad_apple/arm/path` | `nav_msgs/Path` | 参照経路（RViz の Path 表示用） |
+| `/bad_apple/arm/markers` | `visualization_msgs/MarkerArray` | 描画済みインク、ターゲット、ツール位置 |
+| `/bad_apple/arm/telemetry` | `std_msgs/String` | 制御テレメトリ（JSON） |
+| `/tf`, `/tf_static` | `tf2_msgs/*` | `world` → `base_link` → … → `tool_link` |
 
 ### Services
 
@@ -40,7 +55,8 @@
 | `/bad_apple/stop` | `std_srvs/Trigger` | 再生停止 |
 | `/bad_apple/audio_start` | `std_srvs/Trigger` | 音声再生開始 |
 | `/bad_apple/audio_stop` | `std_srvs/Trigger` | 音声再生停止 |
-| `/bad_apple/ascii_next` | `std_srvs/Trigger` | Manually advance one frame |
+| `/bad_apple/ascii_next` | `std_srvs/Trigger` | 1 フレーム手動送り |
+| `/bad_apple/arm/reset` | `std_srvs/Trigger` | アームの軌跡・代入状態をリセット |
 
 ---
 
@@ -66,7 +82,7 @@ docker compose run --rm --no-deps ros2-dev bash -lc '
 ./src/bad_apple_ros/scripts/fetch_media.sh
 ```
 
-### 再生（ASCII art）
+### 再生（アーム描画）
 
 最も簡単な方法:
 
@@ -82,12 +98,14 @@ cd bad-apple-ros
 3. `ros2-dev` コンテナを起動
 4. `ros2 launch bad_apple_ros bad_apple.launch.py` をコンテナ内で実行
 
-ASCII art はこのターミナルに描画されます。`Ctrl-C` で停止します。
+ターミナルには**制御ダッシュボード**が描画されます。作業空間のライブ
+キャンバス（`.` 参照経路 / `#` 描画済みインク / `+` 目標 / `@` ツール）、
+関節位置・速度、追従誤差、IK 統計、Kalman 推定値、ROS 2 グラフの状態、
+誤差スパークラインが並びます。`Ctrl-C` で停止します。
 
-`ros2 launch` は標準で各行に `[bad_apple_ascii-2] ` という前缀を付けるため、
-launch ファイルでは `output_format='{line}'` を指定して前缀を消しています
-（前置文字列が付くと ASCII art の位置がずれるため）。また、コンテナ側は TTY を要求せず
-`docker compose exec -T` で動くため、TTY を持たない環境でも起動できます。
+TTY は不要です。`docker compose exec -T` を使うため、起動端末が
+パイプでも起動できます（`COLUMNS` / `LINES` は `/dev/tty` から取得して
+渡します）。
 
 手動でやる場合:
 
@@ -101,8 +119,16 @@ docker compose exec ros2-dev bash -lc '
 '
 ```
 
-`docker compose run` は `-t` なしだと TTY を割り当てないため、ASCII art を
-ちゃんと見たい場合は `up` してから `exec` してください。
+### 3D ビュー（RViz）
+
+```bash
+./src/bad_apple_ros/scripts/run_bad_apple.sh --rviz
+```
+
+RViz は**明示指定したときだけ**起動します。`<fixed frame>` は `world` で、
+RobotModel / TF / Grid / MarkerArray（インク）/ Path（参照経路）を表示します。
+Wayland 環境では Xwayland の認証ファイル（`/run/user/$UID/.mutter-Xwaylandauth.*`）
+をコンテナにマウントして渡します。
 
 ### 音声つき
 
@@ -156,12 +182,20 @@ Zenoh ルーターは**不要**です。他の ROS 2 システムと混線しな
 
 ```bash
 ros2 launch bad_apple_ros bad_apple.launch.py \
-  width:=120 \        # ASCII art の文字数
-  invert:=false \     # 明暗を反転
-  loop:=true \        # 末尾でループ
-  autoplay:=true \    # 自動再生
-  publish_rate:=30.0  # publish 周波数 [Hz]
-  media_path:=""      # 空なら同梱の mp4
+  max_velocity:=0.10 \      # ペンの最大速度 [m/s]
+  max_acceleration:=0.40 \  # 最大加速度 [m/s^2]
+  workspace_origin:='[0.22, 0.10]' \   # 作業空間の左下 [m]
+  workspace_size:='[0.40, 0.32]' \     # 作業空間の大きさ [m]
+  ascii:=false \            # 従来の ASCII art を同時に表示
+  rviz:=false \             # RViz 3D ビューを開く
+  dashboard:=true \         # 制御ダッシュボードを表示
+  robot:=true \             # アームの制御ノードを起動
+  width:=100 \              # ASCII art の文字数
+  invert:=false \           # 明暗を反転
+  loop:=true \              # 末尾でループ
+  autoplay:=true \          # 自動再生
+  publish_rate:=30.0        # publish 周波数 [Hz]
+  media_path:=""            # 空なら同梱の mp4
 ```
 
 ## ノードのパラメータ
@@ -175,6 +209,32 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 | `loop` | `true` | ループ再生 |
 | `autoplay` | `true` | 自動再生 |
 | `publish_color` | `false` | `true` で `rgb8`、既定は `mono8` |
+
+`bad_apple_arm`:
+
+| パラメータ | 既定値 | 説明 |
+| --- | --- | --- |
+| `workspace_origin` | `[0.22, 0.10]` | 作業空間の左下座標 [m] |
+| `workspace_size` | `[0.40, 0.32]` | 作業空間の大きさ [m] |
+| `max_velocity` | `0.12` | ペンの最大速度 [m/s] |
+| `max_acceleration` | `0.40` | 最大加速度 [m/s^2] |
+| `joint_velocity_limit` | `2.0` | 最大関節速度 [rad/s] |
+| `publish_rate` | `50.0` | 制御ループの周波数 [Hz] |
+| `path_points` | `240` | 参照経路の再サンプリング点数 |
+| `path_interval` | `0.25` | 経路を更新する最小間隔 [s] |
+| `orientation_weight` | `0.35` | IK における姿勢誤差の重み |
+| `orientation_rate_limit` | `3.0` | 姿勢目標のレート制限 [rad/s] |
+| `ik_damping` | `0.05` | DLS の減衰係数 |
+| `ik_max_iterations` | `25` | DLS の最大反復回数 |
+| `ik_regularization` | `0.02` | 関節空間の正則化（枝の切り替え抑制） |
+| `enabled` | `true` | 制御を有効化 |
+
+`bad_apple_dashboard`:
+
+| パラメータ | 既定値 | 説明 |
+| --- | --- | --- |
+| `refresh_rate` | `10.0` | 再描画周波数 [Hz] |
+| `history` | `60` | 誤差スパークラインの履歴長 |
 
 `bad_apple_ascii`:
 
@@ -199,6 +259,44 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 | `volume` | `100` | 音量（0〜100、100 が原音量） |
 | `sample_rate` | `48000` | PulseAudio 出力のサンプリング周波数 [Hz] |
 | `resample` | `true` | soxr で高品質リサンプリングする |
+
+---
+
+## ロボット
+
+`urdf/bad_apple_arm.urdf` にアームとシーン（机・ボード・紙）が定義されています。
+
+| ジョイント | 長さ | 制限 [rad] |
+| --- | --- | --- |
+| `shoulder_joint` | 0.45 m | ±2.9 |
+| `elbow_joint` | 0.40 m | ±3.0 |
+| `tool_joint` | 0.10 m | ±3.5 |
+
+シーンの高さ（`world` フレーム、Z 上）:
+
+```
+机の天板        z = 0.080 m
+ボードの天板    z = 0.244 m
+紙              z = 0.241 .. 0.244 m  (0.40 x 0.32 m)
+アームの平面    z = 0.320 m
+ペンの先端      z = 0.244 m  (紙に接する)
+```
+
+`tool_link` はペン先そのものなので、`ros2 run tf2_ros tf2_echo base_link tool_link`
+で Z = 0.244 m を確認できます。
+
+### 制御パイプライン
+
+1. **知覚** — `/bad_apple/image` から最大外郭輪郭を抽出し、平滑化と
+   等間隔再サンプリング（`path_points` 点）を行い、作業空間へ写像します。
+2. **軌跡生成** — 台形速度則（速度 `max_velocity`、加速度 `max_acceleration`）
+   で経路を時間軸に乗せます。経路が終わると次の周回へ進みます。
+3. **逆運動学** — 2 リンク鎖の閉形式解（解析解）を初期値とし、
+   DLS（Levenberg-Marquardt）で反復。関節制限、肘の枝固定、姿勢の
+   レート制限を適用。位置タスクのみのフォールバックも持ちます。
+4. **関節制御** — 関節速度を制限したうえで `/joint_states` に publish。
+   `robot_state_publisher` が 이를 TF に変換します。
+5. **状態推定** — 定速度 Kalman フィルタがキャラクターの位置と速度を推定。
 
 ---
 

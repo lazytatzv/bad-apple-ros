@@ -46,6 +46,12 @@ services:
     volumes:
       # The repository is the ROS 2 workspace.
       - .:/workspace/ros2_ws
+      # X11 socket: only needed for the optional RViz 3D view.  The socket is
+      # mounted read/write so that the container can connect to the display
+      # server of the host.
+      - /tmp/.X11-unix:/tmp/.X11-unix
+      # The Xauthority file of the host lives in the runtime directory.
+      - /run/user/${BAD_APPLE_UID:-1000}:/run/user/${BAD_APPLE_UID:-1000}
 
     environment:
       ROS_DISTRO: "lyrical"
@@ -58,6 +64,9 @@ services:
       TZ: "Asia/Tokyo"
       RCUTILS_COLORIZED_OUTPUT: "1"
       RCUTILS_LOGGING_USE_STDOUT: "1"
+      # The 3D view is opt-in: DISPLAY is only set when the host has one.
+      DISPLAY: "${DISPLAY:-}"
+      XAUTHORITY: "${XAUTHORITY:-}"
 
     # NOTE: no "tty: true" here on purpose.  With it, "docker compose exec"
     # insists on a pseudo TTY and aborts with
@@ -71,3 +80,4 @@ services:
     network_mode: host
     ipc: host
     pid: host
+

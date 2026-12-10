@@ -1,0 +1,223 @@
+<?xml version="1.0"?>
+<!--
+  Bad Apple!! Draw Bot
+
+  A three degree of freedom planar arm that draws the silhouette of the
+  Bad Apple!! character on a sheet of paper.
+
+  Scene layout (world frame, Z up):
+
+    table top        z = 0.080 m
+    board top        z = 0.244 m
+    paper            z = 0.241 .. 0.244 m  (0.40 x 0.32 m)
+    arm plane        z = 0.320 m  (the links are horizontal)
+    pen tip          z = 0.244 m  (it touches the paper)
+
+  The three revolute joints are driven by the controller through the
+  standard "/joint_states" topic:
+
+    shoulder_joint  base_link     -> shoulder_link   (0.45 m upper arm)
+    elbow_joint     shoulder_link -> upper_arm_link  (0.40 m forearm)
+    tool_joint      upper_arm_link-> forearm_link    (0.10 m pen)
+-->
+<robot name="bad_apple_arm">
+
+  <material name="dark_grey">
+    <color rgba="0.22 0.24 0.28 1.0"/>
+  </material>
+  <material name="orange">
+    <color rgba="0.95 0.45 0.10 1.0"/>
+  </material>
+  <material name="steel">
+    <color rgba="0.75 0.78 0.82 1.0"/>
+  </material>
+  <material name="paper">
+    <color rgba="0.96 0.95 0.91 1.0"/>
+  </material>
+  <material name="pen">
+    <color rgba="0.08 0.08 0.10 1.0"/>
+  </material>
+  <material name="board">
+    <color rgba="0.35 0.28 0.20 1.0"/>
+  </material>
+
+  <!-- world -> base_link -->
+  <link name="world"/>
+  <joint name="world_to_base" type="fixed">
+    <parent link="world"/>
+    <child link="base_link"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Pedestal of the arm -->
+  <link name="base_link">
+    <visual>
+      <origin xyz="0 0 0.20" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.09" length="0.24"/>
+      </geometry>
+      <material name="dark_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.20" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.09" length="0.24"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <!-- Work table -->
+  <link name="table">
+    <visual>
+      <origin xyz="0 0 0.04" rpy="0 0 0"/>
+      <geometry>
+        <box size="1.10 0.90 0.08"/>
+      </geometry>
+      <material name="dark_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.04" rpy="0 0 0"/>
+      <geometry>
+        <box size="1.10 0.90 0.08"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="table_mount" type="fixed">
+    <parent link="base_link"/>
+    <child link="table"/>
+    <origin xyz="0.42 0.26 0" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Drawing board -->
+  <link name="board">
+    <visual>
+      <origin xyz="0 0 0.082" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.48 0.40 0.164"/>
+      </geometry>
+      <material name="board"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.082" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.48 0.40 0.164"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="board_mount" type="fixed">
+    <parent link="table"/>
+    <child link="board"/>
+    <origin xyz="0 0 0.08" rpy="0 0 0"/>
+  </joint>
+
+  <!-- The sheet of paper -->
+  <link name="paper">
+    <visual>
+      <origin xyz="0 0 -0.0015" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.40 0.32 0.003"/>
+      </geometry>
+      <material name="paper"/>
+    </visual>
+  </link>
+  <joint name="paper_mount" type="fixed">
+    <parent link="board"/>
+    <child link="paper"/>
+    <origin xyz="0 0 0.164" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Shoulder -->
+  <link name="shoulder_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.055" length="0.10"/>
+      </geometry>
+      <material name="orange"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.055" length="0.10"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="shoulder_joint" type="revolute">
+    <parent link="base_link"/>
+    <child link="shoulder_link"/>
+    <origin xyz="0 0 0.32" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-2.9" upper="2.9" effort="30" velocity="2.5"/>
+  </joint>
+
+  <!-- Upper arm (0.45 m) -->
+  <link name="upper_arm_link">
+    <visual>
+      <origin xyz="0.225 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.45 0.07 0.06"/>
+      </geometry>
+      <material name="orange"/>
+    </visual>
+    <collision>
+      <origin xyz="0.225 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.45 0.07 0.06"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="elbow_joint" type="revolute">
+    <parent link="shoulder_link"/>
+    <child link="upper_arm_link"/>
+    <origin xyz="0.45 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.0" upper="3.0" effort="20" velocity="2.0"/>
+  </joint>
+
+  <!-- Forearm (0.40 m) -->
+  <link name="forearm_link">
+    <visual>
+      <origin xyz="0.20 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.40 0.055 0.05"/>
+      </geometry>
+      <material name="steel"/>
+    </visual>
+    <collision>
+      <origin xyz="0.20 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.40 0.055 0.05"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="tool_joint" type="revolute">
+    <parent link="upper_arm_link"/>
+    <child link="forearm_link"/>
+    <origin xyz="0.40 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.5" upper="3.5" effort="10" velocity="2.5"/>
+  </joint>
+
+  <!-- Pen: tool_link sits exactly at the pen tip, the pen points down. -->
+  <link name="tool_link">
+    <visual>
+      <origin xyz="0 0 0.0325" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.008" length="0.065"/>
+      </geometry>
+      <material name="pen"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.0325" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.008" length="0.065"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="pen_mount" type="fixed">
+    <parent link="forearm_link"/>
+    <child link="tool_link"/>
+    <origin xyz="0.10 0 -0.076" rpy="0 0 0"/>
+  </joint>
+
+</robot>

@@ -1,0 +1,121 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+    Property Tree Widget:
+      Expanded:
+        - /Global Options1
+        - /RobotModel1
+        - /TF1
+      Splitter Ratio: 0.5
+    Tree Height: 600
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Cell Size: 0.1
+      Plane Cell Count: 20
+      Color: 120; 120; 120
+      Alpha: 0.35
+      Reference Frame: <Fixed Frame>
+    - Class: rviz_default_plugins/RobotModel
+      Name: RobotModel
+      Enabled: true
+      Description Topic:
+        Value: /robot_description
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Visual Enabled: true
+      Collision Enabled: false
+      Alpha: 1
+      Description File: ""
+      Description Source: Topic
+      Description Format: URDF
+      Value: true
+    - Class: rviz_default_plugins/TF
+      Name: TF
+      Enabled: true
+      Show Names: true
+      Show Axes: true
+      Show Arrows: false
+      Frame Timeout: 15
+      Marker Scale: 0.22
+      Show Namespaces: false
+      Filter (blacklist): ""
+      Filter (whitelist): ""
+      Frames:
+        All Enabled: true
+      Lookup Table: {Lookup: 0}
+      Fixed Frame: world
+      Frame Rate: 30
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Ink
+      Enabled: true
+      Topic:
+        Value: /bad_apple/arm/markers
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Namespaces:
+        {}
+    - Class: rviz_default_plugins/Path
+      Name: Planned Path
+      Enabled: true
+      Topic:
+        Value: /bad_apple/arm/path
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Line Style: Lines
+      Line Width: 0.012
+      Color: 255; 140; 0
+      Alpha: 0.55
+      Buffer Length: 1
+  Enabled: true
+  Global Options:
+    Background Color: 30; 32; 38
+    Fixed Frame: world
+    Frame Rate: 30
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+    - Class: rviz_default_plugins/FocusCamera
+    - Class: rviz_default_plugins/Measure
+      Line color: 128; 128; 0
+  Transformation:
+    Current:
+      Class: rviz_default_plugins/TF
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Name: Current View
+      Target Frame: <Fixed Frame>
+      Distance: 1.05
+      Pitch: 0.42
+      Yaw: 0.62
+      Focal Point:
+        X: 0.42
+        Y: 0.26
+        Z: 0.18
+      Near Clip Distance: 0.01
+      Invert Z Axis: false
+      Value: true
+    Saved: ~
+Window Geometry:
+  Displays:
+    collapsed: false
+  Height: 900
+  Hide Left Dock: false
+  Hide Right Dock: false
+  QMainWindow State: 000000ff00000000fd0000000400000000000001f30000035afc0200000002fb000000100044006900730070006c0061000073002000000002a00000035afc02000001ff00000361000003e00000c700fffffffb0000000a0056006c0065006f00200000000000000000000000000000000000
+  Width: 1400
+  X: 60
+  Y: 60

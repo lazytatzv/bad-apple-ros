@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
-# Run the Bad Apple!! demo inside its own Docker container.
+# Run the Bad Apple!! ROS 2 demo inside its own Docker container.
 #
-#   ./run_bad_apple.sh          # video + ASCII art (no audio)
+#   ./run_bad_apple.sh          # robot arm + control room dashboard
 #   ./run_bad_apple.sh --audio  # also start the audio player
+#   ./run_bad_apple.sh --rviz   # additionally open the RViz 3D view
+#   ./run_bad_apple.sh --ascii  # additionally show the classic ASCII art
 #
-# The ASCII art is rendered directly in this terminal, so run it in a real
-# terminal (not through `docker compose run` without -t).
+# The dashboard is plain text with ANSI escapes, so the demo also works when
+# it is not started from a terminal (no pseudo TTY is used).
 #
 # With --audio the sound is played on the HOST side: a tiny HTTP bridge
 # (scripts/host_audio.py) runs on the host and the ROS node inside the
 # container only sends it "play" / "stop" commands.  That keeps the host's
 # audio server (PipeWire / PulseAudio) in charge of the sound card.
+#
+# With --rviz the 3D view is opened on the display of the host.  It is opt-in
+# on purpose: without the flag no window ever appears on the desktop.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -38,15 +43,54 @@ AUDIO_FILE="${HOME}/.cache/bad_apple_ros/bad_apple.wav"
 BRIDGE_PORT_START="${BAD_APPLE_BRIDGE_PORT:-8765}"
 
 WITH_AUDIO=0
+WITH_RVIZ=0
+WITH_ASCII=0
 for arg in "$@"; do
   case "${arg}" in
     --audio) WITH_AUDIO=1 ;;
+    --rviz) WITH_RVIZ=1 ;;
+    --ascii) WITH_ASCII=1 ;;
+    -h|--help)
+      sed -n '2,20p' "${BASH_SOURCE[0]}"
+      exit 0
+      ;;
     *) echo "unknown argument: ${arg}" >&2; exit 2 ;;
   esac
 done
 
 cd "${PROJECT_DIR}"
 
+# ---------------------------------------------------------------------------
+# X11 setup for the optional 3D view
+# ---------------------------------------------------------------------------
+# The container connects to the X socket of the host.  On a Wayland session
+# the Xwayland server keeps its authority file in the runtime directory, so
+# that file is mounted into the container and passed through XAUTHORITY.
+DISPLAY_VALUE="${DISPLAY:-}"
+XAUTH_VALUE="${XAUTHORITY:-}"
+if [[ "${WITH_RVIZ}" -eq 1 ]]; then
+  if [[ -z "${DISPLAY_VALUE}" ]]; then
+    echo "error: --rviz needs a DISPLAY on the host" >&2
+    exit 1
+  fi
+  if [[ -z "${XAUTH_VALUE}" && -d "/run/user/${UID}" ]]; then
+    # Xwayland (GNOME / Mutter) creates a per session authority file.
+    for candidate in /run/user/"${UID}"/.mutter-Xwaylandauth.* \
+                     /run/user/"${UID}"/.Xauthority; do
+      if [[ -r "${candidate}" ]]; then
+        XAUTH_VALUE="${candidate}"
+        break
+      fi
+    done
+  fi
+  if [[ -z "${XAUTH_VALUE}" ]]; then
+    echo "warning: no Xauthority file found, the 3D view may not open" >&2
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# Terminal size
+# ---------------------------------------------------------------------------
 # The terminal size is passed into the container explicitly, because the
 # container side cannot query it when it runs without a pseudo TTY.
 TERM_COLS=""
@@ -60,6 +104,9 @@ EXEC_ENV=()
 if [[ -n "${TERM_COLS}" ]]; then
   EXEC_ENV=(-e "COLUMNS=${TERM_COLS}" -e "LINES=${TERM_LINES}")
 fi
+if [[ "${WITH_RVIZ}" -eq 1 ]]; then
+  EXEC_ENV+=(-e "DISPLAY=${DISPLAY_VALUE}" -e "XAUTHORITY=${XAUTH_VALUE}")
+fi
 
 # Kill the ROS nodes of an earlier session inside the container.
 #
@@ -68,6 +115,7 @@ fi
 cleanup_nodes() {
   docker compose -f "${COMPOSE_FILE}" exec -T ros2-dev bash -lc '
     for name in bad_apple""_node bad_apple""_ascii bad_apple""_audio \
+                bad_apple""_arm bad_apple""_dashboard \
                 bad_apple.launch""py; do
       pkill -TERM -f "$name" 2>/dev/null || true
     done
@@ -125,6 +173,10 @@ except Exception:
   fi
 }
 
+# The launch arguments of the ROS 2 demo.
+LAUNCH_ARGS="rviz:=$([[ "${WITH_RVIZ}" -eq 1 ]] && echo true || echo false)"
+LAUNCH_ARGS="${LAUNCH_ARGS} ascii:=$([[ "${WITH_ASCII}" -eq 1 ]] && echo true || echo false)"
+
 if [[ "${WITH_AUDIO}" -eq 1 ]]; then
   # The bridge plays the audio on the host, so it needs the audio file.
   if [[ ! -f "${AUDIO_FILE}" ]]; then
@@ -178,7 +230,7 @@ urllib.request.urlopen('${BRIDGE_URL}/ping', timeout=0.5)
   # Run the compose exec in the background so that the trap above can react
   # to Ctrl-C immediately.
   #
-  # "-T" (no pseudo TTY) is used on purpose: the ASCII art is plain text
+  # "-T" (no pseudo TTY) is used on purpose: the dashboard is plain text
   # with ANSI escapes, so it renders fine in a pipe, and the exec works
   # even when the script is not started from a terminal.  Without it,
   # docker aborts with "cannot attach stdin to a TTY-enabled container
@@ -192,7 +244,7 @@ urllib.request.urlopen('${BRIDGE_URL}/ping', timeout=0.5)
     AUDIO_PID=\$!
     trap 'kill -TERM \${AUDIO_PID} 2>/dev/null' EXIT INT TERM
     sleep 1
-    ros2 launch bad_apple_ros bad_apple.launch.py
+    ros2 launch bad_apple_ros bad_apple.launch.py ${LAUNCH_ARGS}
   " &
   EXEC_PID=$!
   wait "${EXEC_PID}" || true
@@ -200,11 +252,11 @@ else
   trap cleanup EXIT
   trap 'cleanup; exit 130' INT TERM
 
-  docker compose -f "${COMPOSE_FILE}" exec -T "${EXEC_ENV[@]}" ros2-dev bash -lc '
+  docker compose -f "${COMPOSE_FILE}" exec -T "${EXEC_ENV[@]}" ros2-dev bash -lc "
     source /opt/ros/lyrical/setup.bash
     source /workspace/ros2_ws/install/setup.bash
-    ros2 launch bad_apple_ros bad_apple.launch.py
-  ' &
+    ros2 launch bad_apple_ros bad_apple.launch.py ${LAUNCH_ARGS}
+  " &
   EXEC_PID=$!
   wait "${EXEC_PID}" || true
 fi

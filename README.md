@@ -1,21 +1,27 @@
-# Bad Apple!! ROS 2
+# Bad Apple!! ROS 2 — Draw Bot
 
-`Bad Apple!!` の MUSIC VIDEO を ROS 2 で再生し、ターミナルに ASCII art として
-描画する**自己完結した ROS 2 ワークスペース**です。
+東方Project の「Bad Apple!!」の MUSIC VIDEO を **ROS 2 のロボット制御** として
+再生する、自己完結した ROS 2 ワークスペースです。
 
-- 動画デコーダ + publisher ノード（`/bad_apple/image`）
-- ASCII art レンダラ（購読ノード）
-- 音声プレイヤ（購読ノード）
+音声 art ではなく、**3 自由度のアームが紙にキャラクターの輪郭を描き続ける**、
+という「ロボット制御屋の本気」を見せるデモです。
 
-このリポジトリは ROS 2 ワークスペースそのものなので、**他のワークスペースに
-何も追加する必要はありません**。clone してそのまま起動できます。
+- 3-DOF 平面アーム（URDF + TF ツリー）
+- 映像知覚（輪郭抽出）→ 軌跡生成 → 逆運動学 → 関節速度制限 → `/joint_states`
+- Kalman フィルタによるキャラクター状態推定
+- 制御テレメトリをリアルタイム表示するターミナルダッシュボード
+- RViz 3D ビュー（任意・`--rviz`）
+- ホストの PipeWire / PulseAudio を介した高品質な音声再生
 
 ```
 .
 ├── Dockerfile              # ROS 2 "lyrical" ベースのイメージ
-├── compose.yaml            # コンテナ定義
+├── compose.yaml            # コンテナ定義（X11 / 音声ブリッジ対応）
 └── src/bad_apple_ros/      # ROS 2 パッケージ本体
 ```
+
+このリポジトリは ROS 2 ワークスペースそのものなので、**他のワークスペースに
+何も追加する必要はありません**。clone してそのまま起動できます。
 
 ## 必要なもの
 
@@ -23,6 +29,7 @@
 - 音声を鳴らしたい場合: ホストに `ffplay` / `paplay` / `pw-play` / `mpv` の
   いずれか（Sink へ直接再生するため、ホストの PipeWire / PulseAudio が
   そのまま制御できます）
+- RViz 3D ビューを使う場合: ホストに X サーバー（Wayland 環境なら Xwayland）
 
 ## クイックスタート
 
@@ -33,16 +40,67 @@ cd bad-apple-ros
 # 1) メディアを取得（動画・音声は git には含めていません）
 ./src/bad_apple_ros/scripts/fetch_media.sh
 
-# 2) 再生（映像 + ASCII art + 音楽）
+# 2) 再生（アーム描画 + 制御ダッシュボード）
+./src/bad_apple_ros/scripts/run_bad_apple.sh
+
+# 3) 音楽つき
 ./src/bad_apple_ros/scripts/run_bad_apple.sh --audio
+
+# 4) 3D ビューつき（RViz ウィンドウがホストの画面に出ます）
+./src/bad_apple_ros/scripts/run_bad_apple.sh --rviz
 ```
 
-`Ctrl-C` で停止します。**実ターミナル**（Terminator / GNOME Terminal など）で
-実行してください（ターミナル幅は `/dev/tty` から取得してコンテナに
-`COLUMNS` / `LINES` として渡します。TTY 付きでない環境でも描画はできます）。
+`Ctrl-C` で停止します。**TTY 付の実行は不要**です（ダッシュボードは ANSI
+エスケープのプレーンテキストなので、パイプ経由でも表示できます）。
+RViz は **明示指定したときだけ** ウィンドウを開くので、デスクトップが
+勝手に開くことはありません。
 
 初回はコンテナイメージのビルド（ROS 2 lyrical イメージ）に数分かかります。
 2 回目以降はキャッシュが効きます。
+
+## デモの中身
+
+```
+   Bad Apple!! mp4
+          │  /bad_apple/image (sensor_msgs/Image, 30 Hz)
+          ▼
+   ┌──────────────┐   輪郭抽出 → 作業空間へ写像 → 240 点へ再サンプリング
+   │  知覚         │
+   └──────┬───────┘
+          │  参照経路 (x, y)
+          ▼
+   ┌──────────────┐   台形速度則（速度制限 + 加速度制限）
+   │  軌跡生成     │
+   └──────┬───────┘
+          │  s(t), v(t), 目標姿勢
+          ▼
+   ┌──────────────┐   解析解で初期化 → DLS（Levenberg-Marquardt）反復
+   │  逆運動学     │   関節制限 / 枝固定 / 姿勢レート制限
+   └──────┬───────┘
+          │  q_cmd
+          ▼
+   ┌──────────────┐   関節速度制限 → /joint_states
+   │  関節制御     │
+   └──────┬───────┘
+          │
+          ├──▶ /joint_states → robot_state_publisher → /tf, /tf_static
+          ├──▶ /bad_apple/arm/path      (nav_msgs/Path)
+          ├──▶ /bad_apple/arm/markers   (visualization_msgs/MarkerArray)
+          └──▶ /bad_apple/arm/telemetry (std_msgs/String, JSON)
+                                      │
+                                      ▼
+                            ターミナルダッシュボード
+```
+
+- **アーム**: 肩・肘・手首の 3 自由度。URDF は `src/bad_apple_ros/urdf/`。
+  作業領域は 0.40 × 0.32 m、リンク長は 0.45 / 0.40 / 0.10 m。
+- **知覚**: 毎フレームから最大輪郭を取り出し、平滑化・等間隔再サンプリングを
+  経て作業空間（紙の上）へ写像します。
+- **軌跡生成**: 台形速度則（trapezoidal time law）で速度・加速度を制限。
+- **逆運動学**: 解析解（2 リンク鎖の閉形式解）を初期値として DLS で収束。
+  肘の branches は機械的に固定し、姿勢はレート制限でなめらかに追従します。
+- **状態推定**: 定速度 Kalman フィルタでキャラクターの位置・速度を推定。
+- **RViz**: ロボットモデル / TF / グリッド / 描画済みインク / 参照経路を表示。
 
 ## 音の出し方（重要）
 
@@ -83,30 +141,36 @@ docker compose exec ros2-dev bash -lc '
 '
 ```
 
-## 別ターミナルから再生制御
+## 別ターミナルから観察・操作
 
 ```bash
-# 停止 / 再開
+# 実行中のノードとトピック
 docker compose exec ros2-dev bash -lc \
-  'source /opt/ros/lyrical/setup.bash && ros2 service call /bad_apple/stop std_srvs/srv/Trigger'
+  'source /opt/ros/lyrical/setup.bash && ros2 node list && ros2 topic list'
+
+# TF ツリー（ペン先 tool_link の位置）
 docker compose exec ros2-dev bash -lc \
-  'source /opt/ros/lyrical/setup.bash && ros2 service call /bad_apple/start std_srvs/srv/Trigger'
-# 音だけ止める / 鳴らす
+  'source /opt/ros/lyrical/setup.bash && ros2 run tf2_ros tf2_echo base_link tool_link'
+
+# 制御テレメトリ（JSON）
 docker compose exec ros2-dev bash -lc \
-  'source /opt/ros/lyrical/setup.bash && ros2 service call /bad_apple/audio_stop std_srvs/srv/Trigger'
+  'source /opt/ros/lyrical/setup.bash && ros2 topic echo /bad_apple/arm/telemetry'
+
+# 描画済みのインク（RViz の MarkerArray）
 docker compose exec ros2-dev bash -lc \
-  'source /opt/ros/lyrical/setup.bash && ros2 service call /bad_apple/audio_start std_srvs/srv/Trigger'
+  'source /opt/ros/lyrical/setup.bash && ros2 topic echo /bad_apple/arm/markers'
 ```
 
 ## 調整
 
 ```bash
 ros2 launch bad_apple_ros bad_apple.launch.py \
-  width:=120 \        # ASCII art の文字数
-  invert:=true \      # 白背景ターミナルなら反転
-  loop:=true \
-  autoplay:=true \
-  publish_rate:=30.0
+  max_velocity:=0.10 \      # ペンの最大速度 [m/s]
+  max_acceleration:=0.40 \  # 最大加速度 [m/s^2]
+  workspace_origin:='[0.22, 0.10]' \   # 作業空間の左下 [m]
+  workspace_size:='[0.40, 0.32]' \     # 作業空間の大きさ [m]
+  ascii:=true \             # 従来の ASCII art も同時に表示
+  rviz:=true                 # RViz 3D ビューを開く
 ```
 
 ## 通信層 (RMW)
@@ -117,7 +181,7 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 ## 詳しい資料
 
 - パッケージの README: [`src/bad_apple_ros/README.md`](src/bad_apple_ros/README.md)
-  （ Topics / Services 一覧、ノードのパラメータ、テスト手順など）
+  （ Topics 一覧、ノードのパラメータ、テスト手順など）
 
 ## ライセンス
 
