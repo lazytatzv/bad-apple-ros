@@ -63,7 +63,7 @@ ASCII art はオプション（`ascii:=true`）として残していますが、
 ## 使い方
 
 このパッケージは**リポジトリ自体が ROS 2 ワークスペース**なので、
-リポジトリのルート（`compose.yaml` があるディレクトリ）を 기준으로操作します。
+リポジトリのルート（`compose.yaml` があるディレクトリ）を基準に操作します。
 
 ### 準備
 
@@ -140,10 +140,10 @@ cd bad-apple-ros
 #### なぜ音をホスト側で鳴らすのか
 
 コンテナから直接サウンドカードを鳴らすと、ホストが PipeWire / PulseAudio を
-使っている場合 **44.1 kHz と 48 kHz のクロックが競合して音质が悪化**します
+使っている場合 **44.1 kHz と 48 kHz のクロックが競合して音質が悪化**します
 （こもり・ピッチの揺れ・ノイズ）。`ffplay` には出力デバイスを指定する
 オプションが無いため、コンテナ内では ALSA の生のデバイスを直接叩いてしまい、
-PipeWire と喧嘩的状态になります。
+PipeWire と衝突した状態になります。
 
 そこで **ホスト側で音を鳴らす**方式にしています。
 
@@ -182,11 +182,11 @@ Zenoh ルーターは**不要**です。他の ROS 2 システムと混線しな
 
 ```bash
 ros2 launch bad_apple_ros bad_apple.launch.py \
-  max_velocity:=0.10 \      # ペンの最大速度 [m/s]
-  max_acceleration:=0.40 \  # 最大加速度 [m/s^2]
+  max_velocity:=0.35 \      # ペンの最大速度 [m/s]
+  max_acceleration:=1.2 \   # 最大加速度 [m/s^2]
   workspace_origin:='[0.22, 0.10]' \   # 作業空間の左下 [m]
   workspace_size:='[0.40, 0.32]' \     # 作業空間の大きさ [m]
-  ascii:=false \            # 従来の ASCII art を同時に表示
+  ascii:=false \            # 従来の ASCII art も表示する場合は true
   rviz:=false \             # RViz 3D ビューを開く
   dashboard:=true \         # 制御ダッシュボードを表示
   robot:=true \             # アームの制御ノードを起動
@@ -216,14 +216,15 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 | --- | --- | --- |
 | `workspace_origin` | `[0.22, 0.10]` | 作業空間の左下座標 [m] |
 | `workspace_size` | `[0.40, 0.32]` | 作業空間の大きさ [m] |
-| `max_velocity` | `0.12` | ペンの最大速度 [m/s] |
-| `max_acceleration` | `0.40` | 最大加速度 [m/s^2] |
+| `max_velocity` | `0.35` | ペンの最大速度 [m/s] |
+| `max_acceleration` | `1.2` | 最大加速度 [m/s^2] |
 | `joint_velocity_limit` | `2.0` | 最大関節速度 [rad/s] |
 | `publish_rate` | `50.0` | 制御ループの周波数 [Hz] |
 | `path_points` | `240` | 参照経路の再サンプリング点数 |
-| `path_interval` | `0.25` | 経路を更新する最小間隔 [s] |
+| `stroke_hold` | `0.55` | 描き終えた絵を保持する時間 [s] |
+| `approach_tolerance` | `0.004` | ストローク開始点への位置決め許容誤差 [m] |
 | `orientation_weight` | `0.35` | IK における姿勢誤差の重み |
-| `orientation_rate_limit` | `3.0` | 姿勢目標のレート制限 [rad/s] |
+| `tool_angle` | `0.0` | ペン（手首）の保持角度 [rad] |
 | `ik_damping` | `0.05` | DLS の減衰係数 |
 | `ik_max_iterations` | `25` | DLS の最大反復回数 |
 | `ik_regularization` | `0.02` | 関節空間の正則化（枝の切り替え抑制） |
@@ -276,7 +277,7 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 
 ```
 机の天板        z = 0.080 m
-ボードの天板    z = 0.244 m
+ボードの天板    z = 0.241 m
 紙              z = 0.241 .. 0.244 m  (0.40 x 0.32 m)
 アームの平面    z = 0.320 m
 ペンの先端      z = 0.244 m  (紙に接する)
@@ -287,15 +288,18 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 
 ### 制御パイプライン
 
-1. **知覚** — `/bad_apple/image` から最大外郭輪郭を抽出し、平滑化と
+1. **知覚** — `/bad_apple/image` からキャラクターの外郭輪郭を抽出し、平滑化と
    等間隔再サンプリング（`path_points` 点）を行い、作業空間へ写像します。
+   背景の極性はフレーム境界に接する側として自動判定します。
 2. **軌跡生成** — 台形速度則（速度 `max_velocity`、加速度 `max_acceleration`）
-   で経路を時間軸に乗せます。経路が終わると次の周回へ進みます。
+   で経路を時間軸に乗せます。1 本の輪郭を描き終えると `stroke_hold` 秒だけ
+   絵を保持し、次のポーズへペンを上げて移動します。フレームごとに輪郭を
+   重ねると黒い塊になるため、1 ストローク = 1 ポーズで描きます。
 3. **逆運動学** — 2 リンク鎖の閉形式解（解析解）を初期値とし、
-   DLS（Levenberg-Marquardt）で反復。関節制限、肘の枝固定、姿勢の
-   レート制限を適用。位置タスクのみのフォールバックも持ちます。
+   DLS（Levenberg-Marquardt）で反復。関節制限、肘の枝固定、ペン角度の
+   保持を適用。位置タスクのみのフォールバックも持ちます。
 4. **関節制御** — 関節速度を制限したうえで `/joint_states` に publish。
-   `robot_state_publisher` が 이를 TF に変換します。
+   `robot_state_publisher` がこれを TF に変換します。
 5. **状態推定** — 定速度 Kalman フィルタがキャラクターの位置と速度を推定。
 
 ---

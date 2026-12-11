@@ -8,7 +8,7 @@
   Scene layout (world frame, Z up):
 
     table top        z = 0.080 m
-    board top        z = 0.244 m
+    board top        z = 0.241 m
     paper            z = 0.241 .. 0.244 m  (0.40 x 0.32 m)
     arm plane        z = 0.320 m  (the links are horizontal)
     pen tip          z = 0.244 m  (it touches the paper)
@@ -91,16 +91,16 @@
   <!-- Drawing board -->
   <link name="board">
     <visual>
-      <origin xyz="0 0 0.082" rpy="0 0 0"/>
+      <origin xyz="0 0 0.0805" rpy="0 0 0"/>
       <geometry>
-        <box size="0.48 0.40 0.164"/>
+        <box size="0.48 0.40 0.161"/>
       </geometry>
       <material name="board"/>
     </visual>
     <collision>
-      <origin xyz="0 0 0.082" rpy="0 0 0"/>
+      <origin xyz="0 0 0.0805" rpy="0 0 0"/>
       <geometry>
-        <box size="0.48 0.40 0.164"/>
+        <box size="0.48 0.40 0.161"/>
       </geometry>
     </collision>
   </link>

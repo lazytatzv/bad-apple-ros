@@ -30,7 +30,7 @@ Visualization Manager:
         Reliability Policy: Reliable
       Visual Enabled: true
       Collision Enabled: false
-      Alpha: 1
+      Alpha: 0.70
       Description File: ""
       Description Source: Topic
       Description Format: URDF
@@ -38,8 +38,8 @@ Visualization Manager:
     - Class: rviz_default_plugins/TF
       Name: TF
       Enabled: true
-      Show Names: true
-      Show Axes: true
+      Show Names: false
+      Show Axes: false
       Show Arrows: false
       Frame Timeout: 15
       Marker Scale: 0.22
@@ -72,9 +72,9 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Reliable
       Line Style: Lines
-      Line Width: 0.012
-      Color: 255; 140; 0
-      Alpha: 0.55
+      Line Width: 0.010
+      Color: 0; 200; 255
+      Alpha: 0.50
       Buffer Length: 1
   Enabled: true
   Global Options:
@@ -98,13 +98,13 @@ Visualization Manager:
       Class: rviz_default_plugins/Orbit
       Name: Current View
       Target Frame: <Fixed Frame>
-      Distance: 1.05
-      Pitch: 0.42
-      Yaw: 0.62
+      Distance: 1.45
+      Pitch: 1.22
+      Yaw: 0.52
       Focal Point:
-        X: 0.42
-        Y: 0.26
-        Z: 0.18
+        X: 0.38
+        Y: 0.25
+        Z: 0.17
       Near Clip Distance: 0.01
       Invert Z Axis: false
       Value: true

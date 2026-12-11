@@ -107,12 +107,12 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'max_velocity',
-            default_value='0.10',
+            default_value='0.35',
             description='Maximum tool speed [m/s].',
         ),
         DeclareLaunchArgument(
             'max_acceleration',
-            default_value='0.40',
+            default_value='1.2',
             description='Maximum tool acceleration [m/s^2].',
         ),
         DeclareLaunchArgument(

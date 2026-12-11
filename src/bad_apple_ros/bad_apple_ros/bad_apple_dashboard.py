@@ -218,17 +218,28 @@ class BadAppleDashboard(Node):
 
         progress = float(telemetry.get('progress', 0.0))
         stroke_time = float(telemetry.get('stroke_time', 0.0))
-        state = 'DRAWING' if progress > 0.0 else 'IDLE'
-        state_color = GREEN if state == 'DRAWING' else YELLOW
+        machine_state = telemetry.get('machine_state')
+        if machine_state is None:
+            machine_state = 'DRAWING' if progress > 0.0 else 'IDLE'
+        states = {
+            'DRAWING': (GREEN, 'DRAWING'),
+            'APPROACH': (CYAN, 'APPROACH'),
+            'HOLD': (MAGENTA, 'HOLD'),
+            'WAIT': (YELLOW, 'WAIT'),
+            'IDLE': (YELLOW, 'IDLE'),
+        }
+        state_color, state_label = states.get(
+            machine_state, (YELLOW, machine_state))
+        pose_number = telemetry.get('pose', telemetry.get('lap', 1))
 
         lines = []
         lines.append(
             f'{BOLD}{CYAN}Bad Apple!! Draw Bot{RESET}  '
-            f'{state_color}● {state}{RESET}  '
+            f'{state_color}● {state_label}{RESET}  '
             f'{DIM}ROS 2 robot control telemetry{RESET}')
         lines.append(
             f'  progress {bar(progress, 1.0, 20)} {progress * 100:5.1f}%  '
-            f' t {stroke_time:6.2f}s  lap {telemetry.get("lap", 1)}')
+            f' t {stroke_time:6.2f}s  pose {pose_number}')
         lines.append('')
 
         canvas = self._draw_canvas(telemetry)
