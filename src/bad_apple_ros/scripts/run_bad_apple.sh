@@ -116,9 +116,12 @@ cleanup_nodes() {
   docker compose -f "${COMPOSE_FILE}" exec -T ros2-dev bash -lc '
     for name in bad_apple""_node bad_apple""_ascii bad_apple""_audio \
                 bad_apple""_arm bad_apple""_dashboard \
-                bad_apple.launch""py; do
+                bad_apple.launch"".py; do
       pkill -TERM -f "$name" 2>/dev/null || true
     done
+    # RViz is started by the launch file with our config; killing the launch
+    # process does not always reach Qt, so close it explicitly.
+    pkill -TERM -f 'rviz""2.*bad_apple' 2>/dev/null || true
     exit 0
   ' >/dev/null 2>&1 || true
 }

@@ -804,6 +804,11 @@ def main(args=None):
         rclpy.spin(node)
     except KeyboardInterrupt:
         pass
+    except Exception:
+        # The ROS context can already be torn down when launch stops the
+        # process (SIGINT / SIGTERM); that is a normal shutdown, not an error.
+        if rclpy.ok():
+            raise
     finally:
         if node is not None:
             node.destroy_node()
