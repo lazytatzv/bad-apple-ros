@@ -12,7 +12,8 @@
 # container, so `colcon build` writes build/ install/ log/ next to the
 # sources (all of them are git-ignored).
 #
-# The ASCII art is drawn into the attached terminal, so a TTY is required.
+# The control dashboard is plain text with ANSI escapes, so no TTY is
+# required; the demo also runs from a pipe or from CI.
 #
 # Usage:
 #   docker compose build
@@ -73,7 +74,7 @@ services:
     #   "cannot attach stdin to a TTY-enabled container because stdin is
     #    not a terminal"
     # whenever the script is not started from a terminal (or when the exec
-    # runs in the background).  The ASCII art is plain text with ANSI
+    # runs in the background).  The dashboard is plain text with ANSI
     # escapes, so it works fine without a TTY; the terminal size is passed
     # in explicitly (COLUMNS / LINES) by run_bad_apple.sh.
     stdin_open: true
