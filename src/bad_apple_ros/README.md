@@ -188,11 +188,11 @@ Zenoh ルーターは**不要**です。他の ROS 2 システムと混線しな
 
 ```bash
 ros2 launch bad_apple_ros bad_apple.launch.py \
-  max_velocity:=2.2 \      # ペンの最大速度 [m/s]
+  max_velocity:=3.0 \      # ペンの最大速度 [m/s]
   max_acceleration:=8.0 \  # 最大加速度 [m/s^2]
-  joint_velocity_limit:=12.0 \         # 最大関節速度 [rad/s]
-  workspace_origin:='[0.20, 0.05]' \   # 作業空間の左下 [m]
-  workspace_size:='[0.80, 0.60]' \     # 作業空間の大きさ [m]
+  joint_velocity_limit:=16.0 \         # 最大関節速度 [rad/s]
+  workspace_origin:='[0.30, 0.12]' \   # 作業空間の左下 [m]
+  workspace_size:='[1.00, 0.75]' \     # 作業空間の大きさ [m]
   ascii:=false \            # 従来の ASCII art も表示する場合は true
   rviz:=false \             # RViz 3D ビューを開く
   dashboard:=true \         # 制御ダッシュボードを表示
@@ -221,11 +221,11 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 
 | パラメータ | 既定値 | 説明 |
 | --- | --- | --- |
-| `workspace_origin` | `[0.20, 0.05]` | 作業空間の左下座標 [m] |
-| `workspace_size` | `[0.80, 0.60]` | 作業空間の大きさ [m] |
-| `max_velocity` | `2.2` | ペンの最大速度 [m/s] |
+| `workspace_origin` | `[0.30, 0.12]` | 作業空間の左下座標 [m] |
+| `workspace_size` | `[1.00, 0.75]` | 作業空間の大きさ [m] |
+| `max_velocity` | `3.0` | ペンの最大速度 [m/s] |
 | `max_acceleration` | `8.0` | 最大加速度 [m/s^2] |
-| `joint_velocity_limit` | `12.0` | 最大関節速度 [rad/s] |
+| `joint_velocity_limit` | `16.0` | 最大関節速度 [rad/s] |
 | `publish_rate` | `50.0` | 制御ループの周波数 [Hz] |
 | `stroke_hold` | `0.9` | 描き終えた絵を保持する時間 [s] |
 | `approach_tolerance` | `0.004` | ストローク開始点への位置決め許容誤差 [m] |
@@ -275,16 +275,16 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 
 | ジョイント | 長さ | 制限 [rad] | 速度上限 [rad/s] |
 | --- | --- | --- | --- |
-| `shoulder_joint` | 0.58 m | ±2.9 | 12.0 |
-| `elbow_joint` | 0.54 m | ±3.0 | 12.0 |
-| `tool_joint` | 0.12 m | ±3.5 | 12.0 |
+| `shoulder_joint` | 0.80 m | ±2.9 | 16.0 |
+| `elbow_joint` | 0.70 m | ±3.0 | 16.0 |
+| `tool_joint` | 0.15 m | ±3.5 | 16.0 |
 
 シーンの高さ（`world` フレーム、Z 上）:
 
 ```
 丸テーブル天板  z = 0.080 m  (シアン LED リム付き)
 ボードの天板    z = 0.241 m
-紙              z = 0.241 .. 0.244 m  (0.80 x 0.60 m)
+紙              z = 0.241 .. 0.244 m  (1.00 x 0.75 m)
 アームの平面    z = 0.320 m
 ペンの先端      z = 0.244 m  (紙に接する)
 ```

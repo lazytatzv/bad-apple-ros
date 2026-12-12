@@ -97,27 +97,27 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'workspace_origin',
-            default_value='[0.20, 0.05]',
+            default_value='[0.30, 0.12]',
             description='Lower left corner of the drawing workspace [m].',
         ),
         DeclareLaunchArgument(
             'workspace_size',
-            default_value='[0.80, 0.60]',
+            default_value='[1.00, 0.75]',
             description='Size of the drawing workspace [m].',
         ),
         DeclareLaunchArgument(
             'max_velocity',
-            default_value='2.2',
+            default_value='3.0',
             description='Maximum tool speed [m/s].',
         ),
         DeclareLaunchArgument(
             'max_acceleration',
-            default_value='8.0',
+            default_value='10.0',
             description='Maximum tool acceleration [m/s^2].',
         ),
         DeclareLaunchArgument(
             'joint_velocity_limit',
-            default_value='12.0',
+            default_value='16.0',
             description='Maximum joint velocity [rad/s].',
         ),
 

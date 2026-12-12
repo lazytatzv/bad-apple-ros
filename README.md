@@ -99,7 +99,7 @@ DRM デバイス）を自動でコンテナへ渡し、無い場合はソフト�
 ```
 
 - **アーム**: 肩・肘・手首の 3 自由度。URDF は `src/bad_apple_ros/urdf/`。
-  作業領域（紙）は 0.80 × 0.60 m、リンク長は 0.58 / 0.54 / 0.12 m。
+  作業領域（紙）は 1.00 × 0.75 m、リンク長は 0.80 / 0.70 / 0.15 m。
   各関節にモーターハウジングを備えたスタイリッシュな産業ロボット
   フォルムで、丸いスタジオテーブルとシアンの LED リム、木製フレームの
   描画ボードでステージを構成しています。
@@ -182,11 +182,11 @@ docker compose exec ros2-dev bash -lc \
 
 ```bash
 ros2 launch bad_apple_ros bad_apple.launch.py \
-  max_velocity:=2.2 \      # ペンの最大速度 [m/s]
+  max_velocity:=3.0 \      # ペンの最大速度 [m/s]
   max_acceleration:=8.0 \  # 最大加速度 [m/s^2]
-  joint_velocity_limit:=12.0 \         # 最大関節速度 [rad/s]
-  workspace_origin:='[0.20, 0.05]' \   # 作業空間の左下 [m]
-  workspace_size:='[0.80, 0.60]' \     # 作業空間の大きさ [m]
+  joint_velocity_limit:=16.0 \         # 最大関節速度 [rad/s]
+  workspace_origin:='[0.30, 0.12]' \   # 作業空間の左下 [m]
+  workspace_size:='[1.00, 0.75]' \     # 作業空間の大きさ [m]
   ascii:=true \             # 従来の ASCII art も同時に表示
   rviz:=true                 # RViz 3D ビューを開く
 ```

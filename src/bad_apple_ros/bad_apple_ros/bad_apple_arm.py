@@ -74,10 +74,10 @@ PATH_KEEPALIVE = 1.0
 # (outline plus inner details such as the eyes) is traced with the fixed
 # frame-to-paper mapping, so the drawing reads as the video frame itself.
 # Loops below these thresholds are specks or jitter, not detail.
-LOOP_MIN_AREA = 150.0        # px^2 in the 640x480 video frame
-LOOP_MIN_PERIMETER = 60.0    # px
-MAX_LOOPS = 7
-LOOP_SPACING = 0.0035        # resample step on the paper [m]
+LOOP_MIN_AREA = 60.0         # px^2 in the 640x480 video frame
+LOOP_MIN_PERIMETER = 35.0    # px
+MAX_LOOPS = 12
+LOOP_SPACING = 0.0030        # resample step on the paper [m]
 
 
 def _angle_difference(a, b):
@@ -91,11 +91,11 @@ class BadAppleArm(Node):
     def __init__(self):
         super().__init__('bad_apple_arm')
 
-        self.declare_parameter('workspace_origin', [0.20, 0.05])
-        self.declare_parameter('workspace_size', [0.80, 0.60])
-        self.declare_parameter('max_velocity', 2.2)
-        self.declare_parameter('max_acceleration', 8.0)
-        self.declare_parameter('joint_velocity_limit', 12.0)
+        self.declare_parameter('workspace_origin', [0.30, 0.12])
+        self.declare_parameter('workspace_size', [1.00, 0.75])
+        self.declare_parameter('max_velocity', 3.0)
+        self.declare_parameter('max_acceleration', 10.0)
+        self.declare_parameter('joint_velocity_limit', 16.0)
         self.declare_parameter('publish_rate', 50.0)
         self.declare_parameter('stroke_hold', 0.35)
         self.declare_parameter('approach_tolerance', 0.004)
