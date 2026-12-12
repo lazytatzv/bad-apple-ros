@@ -17,6 +17,7 @@
 .
 ├── Dockerfile              # ROS 2 "lyrical" ベースのイメージ
 ├── compose.yaml            # コンテナ定義（X11 / 音声ブリッジ対応）
+├── compose.gpu.yaml        # /dev/dri がある場合の GPU パススルー
 └── src/bad_apple_ros/      # ROS 2 パッケージ本体
 ```
 
