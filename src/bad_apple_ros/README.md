@@ -126,10 +126,11 @@ docker compose exec ros2-dev bash -lc '
 ```
 
 RViz は**明示指定したときだけ**起動します。`<fixed frame>` は `world` で、
-RobotModel / TF / MarkerArray（インク・残像・ペン先グロー）/ Path（参照経路）
-を表示します。既定カメラは紙面が画面いっぱいに入るプレゼン用の構図で、
-左ドックも無効化してあります。Wayland 環境では Xwayland の認証ファイル
-（`/run/user/$UID/.mutter-Xwaylandauth.*`）をコンテナにマウントして渡します。
+RobotModel / TF / MarkerArray（黒インクのシルエット・シアンの参照ハッチ・
+残像・ペン先グロー）/ Path を表示します。既定カメラは紙面が画面いっぱいに
+入るプレゼン用の構図で、左ドックも無効化してあります。Wayland 環境では
+Xwayland の認証ファイル（`/run/user/$UID/.mutter-Xwaylandauth.*`）を
+コンテナにマウントして渡します。
 
 `/dev/dri` が存在する場合は GPU（Intel / AMD の DRM デバイス）を自動で
 コンテナへ渡します。GPU が無い・権限が無い場合は Mesa のソフトウェア描画へ
@@ -187,11 +188,11 @@ Zenoh ルーターは**不要**です。他の ROS 2 システムと混線しな
 
 ```bash
 ros2 launch bad_apple_ros bad_apple.launch.py \
-  max_velocity:=1.8 \      # ペンの最大速度 [m/s]
+  max_velocity:=2.2 \      # ペンの最大速度 [m/s]
   max_acceleration:=8.0 \  # 最大加速度 [m/s^2]
-  joint_velocity_limit:=8.0 \          # 最大関節速度 [rad/s]
-  workspace_origin:='[0.15, 0.05]' \   # 作業空間の左下 [m]
-  workspace_size:='[0.60, 0.44]' \     # 作業空間の大きさ [m]
+  joint_velocity_limit:=12.0 \         # 最大関節速度 [rad/s]
+  workspace_origin:='[0.20, 0.05]' \   # 作業空間の左下 [m]
+  workspace_size:='[0.80, 0.60]' \     # 作業空間の大きさ [m]
   ascii:=false \            # 従来の ASCII art も表示する場合は true
   rviz:=false \             # RViz 3D ビューを開く
   dashboard:=true \         # 制御ダッシュボードを表示
@@ -220,14 +221,13 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 
 | パラメータ | 既定値 | 説明 |
 | --- | --- | --- |
-| `workspace_origin` | `[0.15, 0.05]` | 作業空間の左下座標 [m] |
-| `workspace_size` | `[0.60, 0.44]` | 作業空間の大きさ [m] |
-| `max_velocity` | `1.8` | ペンの最大速度 [m/s] |
+| `workspace_origin` | `[0.20, 0.05]` | 作業空間の左下座標 [m] |
+| `workspace_size` | `[0.80, 0.60]` | 作業空間の大きさ [m] |
+| `max_velocity` | `2.2` | ペンの最大速度 [m/s] |
 | `max_acceleration` | `8.0` | 最大加速度 [m/s^2] |
-| `joint_velocity_limit` | `8.0` | 最大関節速度 [rad/s] |
+| `joint_velocity_limit` | `12.0` | 最大関節速度 [rad/s] |
 | `publish_rate` | `50.0` | 制御ループの周波数 [Hz] |
-| `path_points` | `240` | 参照経路の再サンプリング点数 |
-| `stroke_hold` | `0.35` | 描き終えた絵を保持する時間 [s] |
+| `stroke_hold` | `0.9` | 描き終えた絵を保持する時間 [s] |
 | `approach_tolerance` | `0.004` | ストローク開始点への位置決め許容誤差 [m] |
 | `orientation_weight` | `0.35` | IK における姿勢誤差の重み |
 | `tool_angle` | `0.0` | ペン（手首）の保持角度 [rad] |
@@ -275,16 +275,16 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 
 | ジョイント | 長さ | 制限 [rad] | 速度上限 [rad/s] |
 | --- | --- | --- | --- |
-| `shoulder_joint` | 0.45 m | ±2.9 | 8.0 |
-| `elbow_joint` | 0.40 m | ±3.0 | 8.0 |
-| `tool_joint` | 0.10 m | ±3.5 | 8.0 |
+| `shoulder_joint` | 0.58 m | ±2.9 | 12.0 |
+| `elbow_joint` | 0.54 m | ±3.0 | 12.0 |
+| `tool_joint` | 0.12 m | ±3.5 | 12.0 |
 
 シーンの高さ（`world` フレーム、Z 上）:
 
 ```
 丸テーブル天板  z = 0.080 m  (シアン LED リム付き)
 ボードの天板    z = 0.241 m
-紙              z = 0.241 .. 0.244 m  (0.60 x 0.44 m)
+紙              z = 0.241 .. 0.244 m  (0.80 x 0.60 m)
 アームの平面    z = 0.320 m
 ペンの先端      z = 0.244 m  (紙に接する)
 ```
@@ -294,13 +294,16 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 
 ### 制御パイプライン
 
-1. **知覚** — `/bad_apple/image` からキャラクターの外郭輪郭を抽出し、平滑化と
-   等間隔再サンプリング（`path_points` 点）を行い、作業空間へ写像します。
-   背景の極性はフレーム境界に接する側として自動判定します。
-2. **軌跡生成** — 台形速度則（速度 `max_velocity`、加速度 `max_acceleration`）
-   で経路を時間軸に乗せます。1 本の輪郭を描き終えると `stroke_hold` 秒だけ
-   絵を保持し、次のポーズへペンを上げて移動します。フレームごとに輪郭を
-   重ねると黒い塊になるため、1 ストローク = 1 ポーズで描きます。
+1. **知覚** — `/bad_apple/image` からキャラクターのシルエットを抽出し、
+   映像フレームを固定スケールのまま作業空間へ写像します。フレームごとの
+   拡大・縮小は行わないので、人物の位置と大きさが安定します。小さい人物や
+   端のフレームは品質ゲートで捨てます。背景の極性はフレーム境界に接する側
+   として自動判定します。
+2. **軌跡生成** — 外郭を 6〜20 mm ピッチの水平ハッチで塗り潰し、行端を
+   交互につないで 1 本の連続パスにします。台形速度則（速度 `max_velocity`、
+   加速度 `max_acceleration`）で時間軸に乗せ、`stroke_hold` 秒だけ完成した
+   シルエットを保持してから次のポーズへペンを上げて移動します。インクは
+   実測ツール位置ではなく参照パスから描くため、高速でも輪郭が崩れません。
 3. **逆運動学** — 2 リンク鎖の閉形式解（解析解）を初期値とし、
    DLS（Levenberg-Marquardt）で反復。関節制限、肘の枝固定、ペン角度の
    保持を適用。位置タスクのみのフォールバックも持ちます。
@@ -318,7 +321,7 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 ./src/bad_apple_ros/scripts/fetch_media.sh
 ```
 
-- 動画: `src/bad_apple_ros/media/bad_apple.mp4`（480x360 / 30fps / 219秒 / 6572フレーム）
+- 動画: `src/bad_apple_ros/media/bad_apple.mp4`（640x480 / 30fps / 219秒 / 6572フレーム）
 - 音声: `~/.cache/bad_apple_ros/bad_apple.wav`
 
 ## テスト

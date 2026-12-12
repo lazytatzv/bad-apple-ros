@@ -36,7 +36,7 @@ def wrap_to_pi(angle):
 class PlanarArm:
     """A three degree of freedom planar arm (shoulder, elbow, wrist)."""
 
-    def __init__(self, link_lengths=(0.45, 0.40, 0.10)):
+    def __init__(self, link_lengths=(0.58, 0.54, 0.12)):
         self.l1, self.l2, self.l3 = (float(v) for v in link_lengths)
         self.max_reach = self.l1 + self.l2 + self.l3
         self.min_reach = abs(self.l1 - self.l2) - self.l3

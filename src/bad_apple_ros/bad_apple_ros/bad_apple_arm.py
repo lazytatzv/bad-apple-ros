@@ -49,7 +49,6 @@ from .arm_kinematics import (
     ConstantVelocityFilter,
     PlanarArm,
     TrapezoidalProfile,
-    resample_polyline,
 )
 
 JOINT_NAMES = ('shoulder_joint', 'elbow_joint', 'tool_joint')
@@ -70,6 +69,14 @@ INK_Z = PAPER_Z + 0.0022
 MARKER_RATE = 30.0
 PATH_KEEPALIVE = 1.0
 
+# The silhouette is filled with horizontal hatch lines.  With the 8 mm ink
+# the 10 mm row pitch reads as a solid black shape, while the plotter
+# structure stays visible up close.  Large close-ups get coarser rows so a
+# single pose never takes much longer than a few seconds.
+FILL_SPACING = 0.006
+FILL_MAX_SPACING = 0.020
+FILL_MAX_LENGTH = 6.8
+
 
 def _angle_difference(a, b):
     """Signed difference ``a - b`` wrapped to [-pi, pi)."""
@@ -82,14 +89,13 @@ class BadAppleArm(Node):
     def __init__(self):
         super().__init__('bad_apple_arm')
 
-        self.declare_parameter('workspace_origin', [0.15, 0.05])
-        self.declare_parameter('workspace_size', [0.60, 0.44])
-        self.declare_parameter('max_velocity', 1.8)
+        self.declare_parameter('workspace_origin', [0.20, 0.05])
+        self.declare_parameter('workspace_size', [0.80, 0.60])
+        self.declare_parameter('max_velocity', 2.2)
         self.declare_parameter('max_acceleration', 8.0)
-        self.declare_parameter('joint_velocity_limit', 8.0)
+        self.declare_parameter('joint_velocity_limit', 12.0)
         self.declare_parameter('publish_rate', 50.0)
-        self.declare_parameter('path_points', 240)
-        self.declare_parameter('stroke_hold', 0.35)
+        self.declare_parameter('stroke_hold', 0.9)
         self.declare_parameter('approach_tolerance', 0.004)
         self.declare_parameter('orientation_weight', 0.35)
         self.declare_parameter('tool_angle', 0.0)
@@ -107,7 +113,6 @@ class BadAppleArm(Node):
             self.get_parameter('max_acceleration').value)
         self.joint_velocity_limit = float(
             self.get_parameter('joint_velocity_limit').value)
-        self.path_points = int(self.get_parameter('path_points').value)
         self.stroke_hold = float(self.get_parameter('stroke_hold').value)
         self.approach_tolerance = float(
             self.get_parameter('approach_tolerance').value)
@@ -146,6 +151,8 @@ class BadAppleArm(Node):
         self._lock = threading.Lock()
         self._pending_path = None
         self._pending_tracker = None
+        self._pending_fill = False
+        self._pending_spacing = FILL_SPACING
 
         # Motion state.
         self.q = np.array([0.35, 1.45, -1.80])
@@ -161,6 +168,7 @@ class BadAppleArm(Node):
         self.ink_distance = 0.0
         self.previous_trail = []
         self.older_trail = []
+        self.ink_width = 0.008
         self.ik_info = {'iterations': 0, 'residual': 0.0, 'limited': False}
         self.desired = np.zeros(3)
         self.actual = self.arm.forward_kinematics(self.q)
@@ -228,10 +236,23 @@ class BadAppleArm(Node):
         contour = max(contours, key=cv2.contourArea)
         if len(contour) < 8:
             return
-        pixels = contour.reshape(-1, 2).astype(float)
+        # Ignore tiny specks and extreme close-ups: the latter would take
+        # too long to hatch and read as an undifferentiated black blob.
+        area_fraction = cv2.contourArea(contour) / float(
+            msg.width * msg.height)
+        if area_fraction < 0.04 or area_fraction > 0.55:
+            return
 
-        path = self._pixels_to_workspace(pixels)
-        if path is None or len(path) < 4:
+        result = self._silhouette_fill(contour, msg.width, msg.height)
+        if result is None:
+            return
+        path, spacing = result
+        if len(path) < 4:
+            return
+        # Very small characters turn into unreadable smudges on the paper;
+        # wait for a frame where the character is large enough to read.
+        extent = path.max(axis=0) - path.min(axis=0)
+        if extent[1] < 0.16:
             return
 
         # Character tracker: the noisy centroid of the mask.
@@ -246,6 +267,8 @@ class BadAppleArm(Node):
         with self._lock:
             self._pending_path = path
             self._pending_tracker = tracker_point
+            self._pending_fill = True
+            self._pending_spacing = spacing
 
     def _character_mask(self, gray):
         """Return the binary mask of the character.
@@ -296,26 +319,58 @@ class BadAppleArm(Node):
         return (xs.min() <= 2 and ys.min() <= 2
                 and xs.max() >= width - 3 and ys.max() >= height - 3)
 
-    def _pixels_to_workspace(self, pixels):
-        """Map the contour into the robot workspace (meters)."""
-        points = resample_polyline(pixels, self.path_points)
-        if points.shape[0] < 2:
+    def _silhouette_fill(self, contour, width, height):
+        """Hatch the filled silhouette with one continuous serpentine path.
+
+        The full video frame is mapped onto the paper with a fixed scale, so
+        the character keeps its position and proportions from frame to
+        frame.  Every hatch row is clipped to the filled outer contour and
+        consecutive rows are joined at alternating ends, which produces a
+        single polyline that the plotter can draw without lifting the pen.
+        """
+        filled = np.zeros((height, width), np.uint8)
+        cv2.fillPoly(filled, [contour.reshape(-1, 2).astype(np.int32)], 1)
+        x, y, w, h = cv2.boundingRect(contour)
+        if w < 2 or h < 2:
             return None
 
-        # Smooth the (pixelated) contour.
-        kernel = np.ones(5) / 5.0
-        for axis in range(2):
-            padded = np.pad(points[:, axis], 2, mode='edge')
-            points[:, axis] = np.convolve(padded, kernel, mode='valid')
+        scale = min(self.size[0] / float(width),
+                    self.size[1] / float(height))
+        offset = self.origin + (
+            self.size - np.array([width, height], dtype=float) * scale
+        ) / 2.0
 
-        min_xy = points.min(axis=0)
-        max_xy = points.max(axis=0)
-        extent = np.maximum(max_xy - min_xy, 1.0)
-        scale = min(self.size[0] / extent[0], self.size[1] / extent[1])
-        center = (min_xy + max_xy) / 2.0
-        workspace_center = self.origin + self.size / 2.0
-        mapped = (points - center) * scale + workspace_center
-        return mapped
+        spacing_px = FILL_SPACING / scale
+        max_spacing_px = FILL_MAX_SPACING / scale
+        path = None
+        for _ in range(5):
+            rows = []
+            flip = False
+            first = y + spacing_px * 0.5
+            for row_y in np.arange(first, y + h, spacing_px):
+                row = int(round(row_y))
+                if row < 0 or row >= height:
+                    continue
+                columns = np.nonzero(filled[row])[0]
+                if columns.size < 2:
+                    continue
+                left = int(columns.min())
+                right = int(columns.max())
+                if flip:
+                    left, right = right, left
+                rows.append((left, row_y))
+                rows.append((right, row_y))
+                flip = not flip
+            if len(rows) < 2:
+                return None
+            path = offset + np.asarray(rows, dtype=float) * scale
+            length = float(np.linalg.norm(
+                np.diff(path, axis=0), axis=1).sum())
+            used_spacing = spacing_px * scale
+            if length <= FILL_MAX_LENGTH or spacing_px >= max_spacing_px:
+                break
+            spacing_px = min(spacing_px * 1.35, max_spacing_px)
+        return path, used_spacing
 
     # -- control -----------------------------------------------------------
     def _tick(self):
@@ -323,8 +378,12 @@ class BadAppleArm(Node):
 
         with self._lock:
             pending = self._pending_path
+            pending_fill = self._pending_fill
+            pending_spacing = self._pending_spacing
             tracker_point = self._pending_tracker
             self._pending_path = None
+            self._pending_fill = False
+            self._pending_spacing = FILL_SPACING
 
         if tracker_point is not None:
             self.tracker.predict()
@@ -338,7 +397,7 @@ class BadAppleArm(Node):
         if self.path is None:
             # Waiting for the first silhouette of the video.
             if pending is not None:
-                self._start_stroke(pending)
+                self._start_stroke(pending, pending_fill, pending_spacing)
                 self._approach(dt)
             else:
                 self._publish_command(0.0, 0.0)
@@ -349,7 +408,7 @@ class BadAppleArm(Node):
                 self.hold_remaining = max(0.0, self.hold_remaining - dt)
                 self._publish_command(0.0, 0.0)
             elif pending is not None:
-                self._start_stroke(pending)
+                self._start_stroke(pending, pending_fill, pending_spacing)
                 self._approach(dt)
             else:
                 self._publish_command(0.0, 0.0)
@@ -387,16 +446,26 @@ class BadAppleArm(Node):
                 best = (score, rolled)
         return best[1] if best is not None else path
 
-    def _start_stroke(self, path):
+    def _start_stroke(self, path, fill=False, spacing=FILL_SPACING):
         """Adopt a new silhouette and prepare a pen-up move to its start."""
         if path is None or len(path) < 2:
             return
-        path = self._orient_path(np.asarray(path, dtype=float))
-        # Start at the point closest to the current tool position; the
-        # approach phase moves the arm there without drawing.
-        index = int(np.argmin(
-            np.linalg.norm(path - self.actual[0:2], axis=1)))
-        path = np.vstack([path[index:], path[:index + 1]])
+        path = np.asarray(path, dtype=float)
+        if fill:
+            # Keep the serpentine hatch intact: simply enter it from the
+            # nearer end instead of rolling the path to the closest sample.
+            self.ink_width = min(0.011, max(0.008, spacing * 0.92))
+            if (np.linalg.norm(path[-1] - self.actual[0:2])
+                    < np.linalg.norm(path[0] - self.actual[0:2])):
+                path = path[::-1].copy()
+        else:
+            self.ink_width = 0.008
+            path = self._orient_path(path)
+            # Start at the point closest to the current tool position; the
+            # approach phase moves the arm there without drawing.
+            index = int(np.argmin(
+                np.linalg.norm(path - self.actual[0:2], axis=1)))
+            path = np.vstack([path[index:], path[:index + 1]])
 
         deltas = np.diff(path, axis=0)
         lengths = np.linalg.norm(deltas, axis=1)
@@ -686,20 +755,21 @@ class BadAppleArm(Node):
         markers = MarkerArray()
 
         ink = self._drawn_ink()
-        # The previous two silhouettes fade out while the new stroke is
-        # drawn, which turns the fast pose cadence into a motion trail
-        # instead of a hard clear / redraw.
+        # The previous silhouettes stay visible as faint cyan afterimages
+        # while the next one is hatched, so pose changes read as a
+        # continuous animation rather than a wipe.
         elapsed = max(0.0, self.stroke_time)
-        fade = 0.25 + 0.75 * math.exp(-elapsed / 1.2)
+        ghost_alpha = 0.25 + 0.25 * math.exp(-elapsed / 0.6)
         markers.markers.append(self._line_marker(
             stamp, 'ghost_old', 2, self.older_trail, GHOST_OLD_Z,
-            (0.45, 0.75, 1.0, 0.22 * fade), 0.005))
+            (0.45, 0.75, 1.0, 0.10), max(0.005, self.ink_width * 0.85)))
         markers.markers.append(self._line_marker(
             stamp, 'ghost', 1, self.previous_trail, GHOST_Z,
-            (0.55, 0.85, 1.0, 0.55 * fade), 0.006))
+            (0.55, 0.85, 1.0, ghost_alpha),
+            max(0.005, self.ink_width * 0.85)))
         markers.markers.append(self._line_marker(
             stamp, 'ink', 0, ink, INK_Z,
-            (0.03, 0.04, 0.07, 1.0), 0.008))
+            (0.03, 0.04, 0.07, 1.0), self.ink_width))
 
         desired = Marker()
         desired.header.stamp = stamp
@@ -901,8 +971,11 @@ class BadAppleArm(Node):
         self.hold_remaining = 0.0
         self.last_tangent = None
         self.path_version += 1
+        self.ink_width = 0.008
         with self._lock:
             self._pending_path = None
+            self._pending_fill = False
+            self._pending_spacing = FILL_SPACING
         workspace_center = self.origin + self.size / 2.0
         self.q_cmd, _ = self.arm.inverse_kinematics(
             self.q_cmd,
