@@ -1,0 +1,207 @@
+<?xml version="1.0"?>
+<!--
+  Bad Apple!! Draw Bot - two synchronized arms (mirror-symmetric)
+  
+  Kinematic frames match arm_kinematics.PlanarArm EXACTLY (0.80 / 0.70 / 0.15 m,
+  three vertical-axis revolute joints in a horizontal plane, vertical pen).
+  Each joint sits at the end of its link so URDF forward kinematics ==
+  PlanarArm: the pen tip in RViz is exactly where the controller draws.
+  
+  Two arms, mirror-symmetric across the canvas centre (0.80, 0.495):
+    arm 1: shoulder at (0.00, 0.00, 0.32), reaches +x / +y into the canvas
+    arm 2: shoulder at (1.60, 0.99, 0.32), rotated 180 deg, reaches -x / -y
+  Both arms receive the same joint angles, so they draw the same silhouette
+  mirrored (point reflection) across the canvas centre.
+  
+  Scene layout (world frame, Z up):
+    floor top        z = 0.000 m  (white)
+    paper            z = 0.241 .. 0.244 m  (1.00 x 0.75 m)
+    arm plane        z = 0.320 m
+    pen tip          z = 0.244 m  (touching the paper)
+  
+  No board / no frame: just the white sheet of paper on the white floor.
+-->
+<robot name="bad_apple_two_arms">
+
+  <material name="white">
+    <color rgba="0.97 0.97 0.97 1.0"/>
+  </material>
+  <material name="dark_grey">
+    <color rgba="0.12 0.13 0.16 1.0"/>
+  </material>
+  <material name="orange">
+    <color rgba="0.95 0.38 0.08 1.0"/>
+  </material>
+  <material name="steel">
+    <color rgba="0.60 0.64 0.72 1.0"/>
+  </material>
+  <material name="steel_dark">
+    <color rgba="0.32 0.36 0.42 1.0"/>
+  </material>
+  <material name="paper">
+    <color rgba="0.98 0.98 0.98 1.0"/>
+  </material>
+  <material name="pen">
+    <color rgba="0.04 0.04 0.05 1.0"/>
+  </material>
+  <material name="floor">
+    <color rgba="0.97 0.97 0.97 1.0"/>
+  </material>
+
+  <!-- world -->
+  <link name="world"/>
+  <joint name="world_to_base" type="fixed">
+    <parent link="world"/><child link="base_link"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+
+  <!-- White floor -->
+  <link name="floor">
+    <visual><origin xyz="0 0 -0.02" rpy="0 0 0"/><geometry><box size="4.00 4.00 0.040"/></geometry><material name="floor"/></visual>
+  </link>
+  <joint name="floor_mount" type="fixed"><parent link="world"/><child link="floor"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
+
+  <!-- Shared heavy base (sits on the floor, top at z = 0.25). -->
+  <link name="base_link">
+    <visual><origin xyz="0.80 0.495 0.125" rpy="0 0 0"/><geometry><box size="0.60 0.60 0.25"/></geometry><material name="dark_grey"/></visual>
+    <collision><origin xyz="0.80 0.495 0.125" rpy="0 0 0"/><geometry><box size="0.60 0.60 0.25"/></geometry></collision>
+  </link>
+
+  <!-- ============================ ARM 1 ============================ -->
+  <!-- Shoulder motor housing centred on the arm plane (z = 0.32). -->
+  <link name="shoulder_motor">
+    <visual><origin xyz="0 0 -0.07" rpy="0 0 0"/><geometry><cylinder radius="0.130" length="0.14"/></geometry><material name="orange"/></visual>
+    <visual><origin xyz="0 0 0.07" rpy="0 0 0"/><geometry><cylinder radius="0.100" length="0.010"/></geometry><material name="steel_dark"/></visual>
+  </link>
+  <joint name="shoulder_motor_mount" type="fixed"><parent link="base_link"/><child link="shoulder_motor"/><origin xyz="-0.80 -0.495 0.195" rpy="0 0 0"/></joint>
+
+  <!-- Upper arm: 0.80 m tube along +x from the shoulder joint (z = 0.32). -->
+  <link name="shoulder_link">
+    <visual><origin xyz="0.40 0 0" rpy="0 1.5708 0"/><geometry><cylinder radius="0.034" length="0.80"/></geometry><material name="steel"/></visual>
+    <collision><origin xyz="0.40 0 0" rpy="0 1.5708 0"/><geometry><cylinder radius="0.038" length="0.80"/></geometry></collision>
+  </link>
+  <joint name="shoulder_joint" type="revolute">
+    <parent link="shoulder_motor"/><child link="shoulder_link"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/><axis xyz="0 0 1"/>
+    <limit lower="-2.9" upper="2.9" effort="80" velocity="16.0"/>
+  </joint>
+
+  <!-- Elbow motor housing (centred on the elbow joint, z = 0.32). -->
+  <link name="elbow_motor">
+    <visual><origin xyz="0 0 -0.065" rpy="0 0 0"/><geometry><cylinder radius="0.110" length="0.13"/></geometry><material name="orange"/></visual>
+    <visual><origin xyz="0 0 0.065" rpy="0 0 0"/><geometry><cylinder radius="0.085" length="0.010"/></geometry><material name="steel_dark"/></visual>
+  </link>
+  <joint name="elbow_motor_mount" type="fixed"><parent link="shoulder_link"/><child link="elbow_motor"/><origin xyz="0.80 0 0" rpy="0 0 0"/></joint>
+
+  <!-- Forearm: 0.70 m tube along +x from the elbow joint. -->
+  <link name="forearm_link">
+    <visual><origin xyz="0.35 0 0" rpy="0 1.5708 0"/><geometry><cylinder radius="0.028" length="0.70"/></geometry><material name="steel"/></visual>
+    <collision><origin xyz="0.35 0 0" rpy="0 1.5708 0"/><geometry><cylinder radius="0.032" length="0.70"/></geometry></collision>
+  </link>
+  <joint name="elbow_joint" type="revolute">
+    <parent link="shoulder_link"/><child link="forearm_link"/>
+    <origin xyz="0.80 0 0" rpy="0 0 0"/><axis xyz="0 0 1"/>
+    <limit lower="-3.0" upper="3.0" effort="60" velocity="16.0"/>
+  </joint>
+
+  <!-- Wrist motor housing (centred on the tool joint, z = 0.32). -->
+  <link name="wrist_motor">
+    <visual><origin xyz="0 0 -0.055" rpy="0 0 0"/><geometry><cylinder radius="0.090" length="0.11"/></geometry><material name="orange"/></visual>
+    <visual><origin xyz="0 0 0.055" rpy="0 0 0"/><geometry><cylinder radius="0.070" length="0.010"/></geometry><material name="steel_dark"/></visual>
+  </link>
+  <joint name="wrist_motor_mount" type="fixed"><parent link="forearm_link"/><child link="wrist_motor"/><origin xyz="0.70 0 0" rpy="0 0 0"/></joint>
+
+  <!-- Wrist link holding the pen vertically (0.15 m along +x). -->
+  <link name="wrist_link">
+    <visual><origin xyz="0 0 0" rpy="0 0 0"/><geometry><cylinder radius="0.028" length="0.15"/></geometry><material name="steel"/></visual>
+    <collision><origin xyz="0 0 0" rpy="0 0 0"/><geometry><cylinder radius="0.032" length="0.15"/></geometry></collision>
+  </link>
+  <joint name="tool_joint" type="revolute">
+    <parent link="forearm_link"/><child link="wrist_link"/>
+    <origin xyz="0.70 0 0" rpy="0 0 0"/><axis xyz="0 0 1"/>
+    <limit lower="-3.5" upper="3.5" effort="30" velocity="16.0"/>
+  </joint>
+
+  <!-- Pen: hangs down from the wrist link end (l3 = 0.15 already in wrist_link),
+       tip at z = 0.244 m, touching the paper. -->
+  <link name="tool_link">
+    <visual><origin xyz="0 0 -0.038" rpy="0 0 0"/><geometry><cylinder radius="0.006" length="0.076"/></geometry><material name="pen"/></visual>
+    <collision><origin xyz="0 0 -0.038" rpy="0 0 0"/><geometry><cylinder radius="0.008" length="0.076"/></geometry></collision>
+  </link>
+  <joint name="pen_mount" type="fixed"><parent link="wrist_link"/><child link="tool_link"/><origin xyz="0.15 0 0" rpy="0 0 0"/></joint>
+
+  <!-- ============================ ARM 2 (mirrored) ============================ -->
+  <!-- Shoulder at (1.60, 0.99, 0.32), rotated 180 deg: local +x = -world x. -->
+  <link name="shoulder_motor_2">
+    <visual><origin xyz="0 0 -0.07" rpy="0 0 0"/><geometry><cylinder radius="0.130" length="0.14"/></geometry><material name="orange"/></visual>
+    <visual><origin xyz="0 0 0.07" rpy="0 0 0"/><geometry><cylinder radius="0.100" length="0.010"/></geometry><material name="steel_dark"/></visual>
+  </link>
+  <joint name="shoulder_motor_mount_2" type="fixed">
+    <parent link="base_link"/><child link="shoulder_motor_2"/>
+    <origin xyz="0.80 0.495 0.195" rpy="0 0 3.141592653589793"/>
+  </joint>
+
+  <link name="shoulder_link_2">
+    <visual><origin xyz="0.40 0 0" rpy="0 1.5708 0"/><geometry><cylinder radius="0.034" length="0.80"/></geometry><material name="steel"/></visual>
+    <collision><origin xyz="0.40 0 0" rpy="0 1.5708 0"/><geometry><cylinder radius="0.038" length="0.80"/></geometry></collision>
+  </link>
+  <joint name="shoulder_joint_2" type="revolute">
+    <parent link="shoulder_motor_2"/><child link="shoulder_link_2"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/><axis xyz="0 0 1"/>
+    <limit lower="-2.9" upper="2.9" effort="80" velocity="16.0"/>
+  </joint>
+
+  <link name="elbow_motor_2">
+    <visual><origin xyz="0 0 -0.065" rpy="0 0 0"/><geometry><cylinder radius="0.110" length="0.13"/></geometry><material name="orange"/></visual>
+    <visual><origin xyz="0 0 0.065" rpy="0 0 0"/><geometry><cylinder radius="0.085" length="0.010"/></geometry><material name="steel_dark"/></visual>
+  </link>
+  <joint name="elbow_motor_mount_2" type="fixed">
+    <parent link="shoulder_link_2"/><child link="elbow_motor_2"/>
+    <origin xyz="0.80 0 0" rpy="0 0 0"/>
+  </joint>
+
+  <link name="forearm_link_2">
+    <visual><origin xyz="0.35 0 0" rpy="0 1.5708 0"/><geometry><cylinder radius="0.028" length="0.70"/></geometry><material name="steel"/></visual>
+    <collision><origin xyz="0.35 0 0" rpy="0 1.5708 0"/><geometry><cylinder radius="0.032" length="0.70"/></geometry></collision>
+  </link>
+  <joint name="elbow_joint_2" type="revolute">
+    <parent link="shoulder_link_2"/><child link="forearm_link_2"/>
+    <origin xyz="0.80 0 0" rpy="0 0 0"/><axis xyz="0 0 1"/>
+    <limit lower="-3.0" upper="3.0" effort="60" velocity="16.0"/>
+  </joint>
+
+  <link name="wrist_motor_2">
+    <visual><origin xyz="0 0 -0.055" rpy="0 0 0"/><geometry><cylinder radius="0.090" length="0.11"/></geometry><material name="orange"/></visual>
+    <visual><origin xyz="0 0 0.055" rpy="0 0 0"/><geometry><cylinder radius="0.070" length="0.010"/></geometry><material name="steel_dark"/></visual>
+  </link>
+  <joint name="wrist_motor_mount_2" type="fixed">
+    <parent link="forearm_link_2"/><child link="wrist_motor_2"/>
+    <origin xyz="0.70 0 0" rpy="0 0 0"/>
+  </joint>
+
+  <link name="wrist_link_2">
+    <visual><origin xyz="0 0 0" rpy="0 0 0"/><geometry><cylinder radius="0.028" length="0.15"/></geometry><material name="steel"/></visual>
+    <collision><origin xyz="0 0 0" rpy="0 0 0"/><geometry><cylinder radius="0.032" length="0.15"/></geometry></collision>
+  </link>
+  <joint name="tool_joint_2" type="revolute">
+    <parent link="forearm_link_2"/><child link="wrist_link_2"/>
+    <origin xyz="0.70 0 0" rpy="0 0 0"/><axis xyz="0 0 1"/>
+    <limit lower="-3.5" upper="3.5" effort="30" velocity="16.0"/>
+  </joint>
+
+  <link name="tool_link_2">
+    <visual><origin xyz="0 0 -0.038" rpy="0 0 0"/><geometry><cylinder radius="0.006" length="0.076"/></geometry><material name="pen"/></visual>
+    <collision><origin xyz="0 0 -0.038" rpy="0 0 0"/><geometry><cylinder radius="0.008" length="0.076"/></geometry></collision>
+  </link>
+  <joint name="pen_mount_2" type="fixed"><parent link="wrist_link_2"/><child link="tool_link_2"/><origin xyz="0.15 0 0" rpy="0 0 0"/></joint>
+
+  <!-- The sheet of paper (no board, no frame), centred on the canvas. -->
+  <link name="paper">
+    <visual><origin xyz="0 0 0" rpy="0 0 0"/><geometry><box size="1.00 0.75 0.003"/></geometry><material name="paper"/></visual>
+  </link>
+  <joint name="paper_mount" type="fixed">
+    <parent link="base_link"/><child link="paper"/>
+    <origin xyz="0 0 0.117" rpy="0 0 0"/>
+  </joint>
+
+</robot>

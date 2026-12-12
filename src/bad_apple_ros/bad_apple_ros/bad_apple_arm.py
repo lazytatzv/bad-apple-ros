@@ -1,31 +1,27 @@
 """Bad Apple!! drawing arm.
 
-A complete (if small) robot control pipeline that lets a real ROS 2 robot
-arm draw the Bad Apple!! character:
+A complete robot control pipeline that lets a ROS 2 robot arm draw the Bad
+Apple!! character.  Two identical arms draw the same silhouette mirrored
+across the canvas centre, so the character appears twice in symmetry.
+
+Pipeline (one shared video -> one shared silhouette -> both arms):
 
 1. **Perception** - the video frame is thresholded, the character silhouette
-   is extracted (the background class is detected automatically, because the
-   video alternates polarity) and resampled into a smooth reference path in
-   the robot workspace.
-2. **State estimation** - a constant velocity Kalman filter tracks the
-   character (position + velocity) from the noisy measurements.
-3. **Trajectory generation** - the path is re-parameterized by arc length and
-   converted into a time law with a trapezoidal velocity profile that
-   respects the velocity and acceleration limits.
-4. **Inverse kinematics** - a damped least squares solver (Levenberg-
-   Marquardt) with joint limits and a weighted task (position matters more
-   than the tool orientation) computes the joint configuration.
-5. **Rate limiting** - the joint commands are limited to the actuator
-   velocity, just like a real joint space controller.
+   is extracted and resampled into a smooth reference path in the workspace.
+2. **State estimation** - a Kalman filter tracks the character from the noisy
+   measurements.
+3. **Trajectory generation** - the path is turned into a time law with a
+   trapezoidal velocity profile respecting velocity/acceleration limits.
+4. **Inverse kinematics** - damped least squares with analytic seeds computes
+   the joint configuration for each arm.
+5. **Rate limiting** - joint commands are limited to actuator velocity.
 
-The demo draws like a plotter: it lifts the pen (no ink) while it moves to
-the start of a new silhouette, draws exactly one closed contour, holds the
-finished drawing for a moment and then starts the next pose.  Tracing every
-video frame would only produce a black blob, so each stroke is a complete
-character instead.
+Both arms use the same joint angles: arm 1 draws the silhouette at its
+workspace position, arm 2 (mounted on the opposite side, rotated 180 deg)
+draws the mirror image.  The result is a symmetric Bad Apple!! animation.
 
-Everything is published with standard ROS 2 messages, so the arm can be
-inspected with ``ros2 topic echo``, ``ros2 run tf2_ros tf2_echo`` and RViz.
+Everything is published with standard ROS 2 messages (TF, JointState,
+MarkerArray, Path) so it can be inspected in RViz.
 """
 
 import json
@@ -52,28 +48,30 @@ from .arm_kinematics import (
     resample_polyline,
 )
 
-JOINT_NAMES = ('shoulder_joint', 'elbow_joint', 'tool_joint')
+JOINT_NAMES_1 = ('shoulder_joint', 'elbow_joint', 'tool_joint')
+JOINT_NAMES_2 = ('shoulder_joint_2', 'elbow_joint_2', 'tool_joint_2')
+ALL_JOINT_NAMES = JOINT_NAMES_1 + JOINT_NAMES_2
 
 # Height of the pen tip (the paper surface) and of the arm plane.
 PAPER_Z = 0.244
 ARM_Z = 0.320
 
-# Overlay heights: keep every overlay above the paper so that RViz never
-# z-fights between coplanar surfaces.
+# Overlay heights: keep every overlay above the paper.
 PATH_Z = PAPER_Z + 0.0005
-GHOST_OLD_Z = PAPER_Z + 0.0010
-GHOST_Z = PAPER_Z + 0.0015
 INK_Z = PAPER_Z + 0.0022
+INK_Z_2 = PAPER_Z + 0.0032  # arm 2 slightly higher so the two inks don't fight
 
 # Heavy visualization messages are published at display rate; the path only
 # changes once per stroke.
 MARKER_RATE = 30.0
 PATH_KEEPALIVE = 1.0
 
+# Mirror centre of the canvas: arm 2 draws 2 * CENTER - P (point reflection).
+CANVAS_CENTER = np.array([0.80, 0.495])
+
 # The pose is drawn as line art: every closed contour of the character
 # (outline plus inner details such as the eyes) is traced with the fixed
-# frame-to-paper mapping, so the drawing reads as the video frame itself.
-# Loops below these thresholds are specks or jitter, not detail.
+# frame-to-paper mapping.  Loops below these thresholds are specks/jitter.
 LOOP_MIN_AREA = 60.0         # px^2 in the 640x480 video frame
 LOOP_MIN_PERIMETER = 35.0    # px
 MAX_LOOPS = 12
@@ -85,8 +83,61 @@ def _angle_difference(a, b):
     return (a - b + math.pi) % (2.0 * math.pi) - math.pi
 
 
+class Arm:
+    """Per-arm motion + IK state (PlanarArm kinematics)."""
+
+    def __init__(self, name, joint_names, mirrored=False):
+        self.name = name
+        self.joint_names = joint_names
+        self.mirrored = mirrored
+        self.kin = PlanarArm()
+        self.q = np.array([0.35, 1.45, -1.80])
+        self.q_cmd = self.q.copy()
+        self.qd = np.zeros(3)
+        self.path = None          # reference path (local coords for this arm)
+        self.cumulative = None
+        self.profile = None
+        self.stroke_time = 0.0
+        self.speed = 0.0
+        self.lap_time = 0.0
+        self.lap_distance = 0.0
+        self.ink_distance = 0.0
+        self.pen_up = []
+        self.latest_completed = None
+        self.ink_width = 0.007
+        self.ik_info = {'iterations': 0, 'residual': 0.0, 'limited': False}
+        self.desired = np.zeros(3)
+        self.actual = self.kin.forward_kinematics(self.q)
+        self.last_tangent = None
+        self.path_version = 0
+        self.approaching = False
+        self.approach_time = 0.0
+        self.completed = False
+        self.hold_remaining = 0.0
+
+    def world_position(self):
+        """Tool tip position in world coords (mirror applied for arm 2)."""
+        p = self.actual[0:2].copy()
+        if self.mirrored:
+            p = 2.0 * CANVAS_CENTER - p
+        return p
+
+    def reset_to_center(self, damping, max_iter, orientation_weight):
+        centre = np.array([0.0, 0.0, 0.0])  # local centre = canvas centre maps here
+        self.q_cmd, _ = self.kin.inverse_kinematics(
+            self.q_cmd, centre, damping=damping, max_iter=max_iter,
+            orientation_weight=orientation_weight)
+        self.q = self.q_cmd.copy()
+        self.actual = self.kin.forward_kinematics(self.q)
+        self.desired = np.array([0.0, 0.0, 0.0])
+
+
+def wrap_to_pi(angle):
+    return (float(angle) + math.pi) % (2.0 * math.pi) - math.pi
+
+
 class BadAppleArm(Node):
-    """Controls the drawing arm that traces the Bad Apple!! silhouette."""
+    """Controls the (one or two) drawing arm(s) tracing the silhouette."""
 
     def __init__(self):
         super().__init__('bad_apple_arm')
@@ -104,6 +155,7 @@ class BadAppleArm(Node):
         self.declare_parameter('ik_damping', 0.05)
         self.declare_parameter('ik_max_iterations', 25)
         self.declare_parameter('ik_regularization', 0.02)
+        self.declare_parameter('arm_count', 2)
         self.declare_parameter('enabled', True)
 
         self.origin = np.asarray(
@@ -122,21 +174,33 @@ class BadAppleArm(Node):
             self.get_parameter('orientation_weight').value)
         self.tool_angle = float(self.get_parameter('tool_angle').value)
         self.damping = float(self.get_parameter('ik_damping').value)
-        self.max_iterations = int(self.get_parameter('ik_max_iterations').value)
+        self.max_iterations = int(
+            self.get_parameter('ik_max_iterations').value)
         self.ik_regularization = float(
             self.get_parameter('ik_regularization').value)
+        self.arm_count = max(1, min(2, int(
+            self.get_parameter('arm_count').value)))
         self.enabled = bool(self.get_parameter('enabled').value)
         self.publish_rate = max(1.0, float(
             self.get_parameter('publish_rate').value))
 
-        self.arm = PlanarArm()
+        # One or two arms.  Arm 2 is the mirror image (rotated 180 deg on the
+        # opposite side of the canvas) and draws the same silhouette.
+        self.arms = [
+            Arm('arm1', JOINT_NAMES_1, mirrored=False),
+        ]
+        if self.arm_count >= 2:
+            self.arms.append(Arm('arm2', JOINT_NAMES_2, mirrored=True))
+
+        for arm in self.arms:
+            arm.reset_to_center(self.damping, self.max_iterations,
+                                self.orientation_weight)
 
         qos = QoSProfile(depth=10)
         qos.reliability = ReliabilityPolicy.RELIABLE
 
         self.image_sub = self.create_subscription(
             Image, '/bad_apple/image', self._on_image, qos)
-        # The standard topic feeds robot_state_publisher (and therefore TF).
         self.joint_pub = self.create_publisher(JointState, '/joint_states', qos)
         self.joint_state_pub = self.create_publisher(
             JointState, '/bad_apple/arm/joint_states', qos)
@@ -153,12 +217,8 @@ class BadAppleArm(Node):
         self._lock = threading.Lock()
         self._pending_path = None
         self._pending_tracker = None
-        self._pending_pen_up = None
 
-        # Motion state.
-        self.q = np.array([0.35, 1.45, -1.80])
-        self.q_cmd = self.q.copy()
-        self.qd = np.zeros(3)
+        # Motion state (shared: one path, both arms follow the same timing).
         self.path = None
         self.cumulative = None
         self.profile = None
@@ -166,44 +226,20 @@ class BadAppleArm(Node):
         self.speed = 0.0
         self.lap_time = 0.0
         self.lap_distance = 0.0
-        self.ink_distance = 0.0
-        self.pen_up = []
-        self.previous_strips = []
-        self.older_strips = []
-        self.latest_completed = None
-        self.ink_width = 0.007
-        self.ik_info = {'iterations': 0, 'residual': 0.0, 'limited': False}
-        self.desired = np.zeros(3)
-        self.actual = self.arm.forward_kinematics(self.q)
-        self.last_tangent = None
-        self.path_version = 0
         self.lap_count = 0
-        # Visualization throttling state.
-        self._last_marker_time = -1.0
-        self._last_path_time = -1.0
-        self._published_path_version = -1
-        # Plotter state: move to the start of the silhouette without ink,
-        # draw one complete contour, then hold the result for a moment.
+        self.path_version = 0
         self.approaching = False
         self.approach_time = 0.0
         self.completed = False
         self.hold_remaining = 0.0
+        self.ik_info = {'iterations': 0, 'residual': 0.0, 'limited': False}
+        self.desired = np.zeros(3)
+        self.last_tangent = None
+        # Visualization throttling.
+        self._last_marker_time = -1.0
+        self._last_path_time = -1.0
+        self._published_path_version = -1
 
-        # Start with the tool in the middle of the drawing workspace.
-        workspace_center = self.origin + self.size / 2.0
-        self.q_cmd, _ = self.arm.inverse_kinematics(
-            self.q_cmd,
-            np.array([workspace_center[0], workspace_center[1], 0.0]),
-            damping=self.damping,
-            max_iter=60,
-            orientation_weight=self.orientation_weight,
-        )
-        self.q = self.q_cmd.copy()
-        self.actual = self.arm.forward_kinematics(self.q)
-        self.desired = np.array(
-            [workspace_center[0], workspace_center[1], self.tool_angle])
-
-        # Character tracker (Kalman filter).
         self.tracker = ConstantVelocityFilter(
             process_noise=0.8, measurement_noise=0.0004, dt=0.05)
 
@@ -213,12 +249,12 @@ class BadAppleArm(Node):
         self.get_logger().info(
             'drawing arm ready '
             f'(workspace {self.origin.tolist()} + {self.size.tolist()} m, '
+            f'arms={self.arm_count}, '
             f'v_max {self.max_velocity:g} m/s, '
             f'a_max {self.max_acceleration:g} m/s2)')
 
     # -- perception --------------------------------------------------------
     def _on_image(self, msg):
-        """Extract the silhouette of the character from the video frame."""
         if msg.encoding not in ('mono8', '8UC1'):
             return
         data = np.frombuffer(msg.data, dtype=np.uint8)
@@ -244,14 +280,12 @@ class BadAppleArm(Node):
         if not loops:
             return
         loops.sort(key=lambda item: item[0], reverse=True)
-        # Ignore extreme close-ups: they would read as an abstract giant
-        # curve instead of the character.
         area_fraction = loops[0][0] / float(msg.width * msg.height)
         if area_fraction < 0.02 or area_fraction > 0.60:
             return
 
         with self._lock:
-            tool = self.actual[0:2].copy()
+            tool = self.arms[0].actual[0:2].copy()
         result = self._silhouette_path(
             [contour for _, contour in loops[:MAX_LOOPS]],
             msg.width, msg.height, tool)
@@ -260,13 +294,10 @@ class BadAppleArm(Node):
         path, pen_up = result
         if len(path) < 8:
             return
-        # Very small characters turn into unreadable smudges on the paper;
-        # wait for a frame where the character is large enough to read.
         extent = path.max(axis=0) - path.min(axis=0)
         if extent[1] < 0.16:
             return
 
-        # Character tracker: the noisy centroid of the mask.
         ys, xs = np.nonzero(mask)
         tracker_point = None
         if xs.size:
@@ -278,42 +309,29 @@ class BadAppleArm(Node):
         with self._lock:
             self._pending_path = path
             self._pending_tracker = tracker_point
+            # pen_up is shared between arms (same geometry).
             self._pending_pen_up = pen_up
 
     def _character_mask(self, gray):
-        """Return the binary mask of the character.
-
-        The Bad Apple!! video alternates between white-on-black and
-        black-on-white scenes, so a fixed polarity would track the
-        background in roughly every other scene.  The background is the
-        class whose largest contour reaches all four borders of the
-        frame; the character is the other one.  If neither class fills
-        the frame, the smaller class is the character.
-        """
         dark = (gray < 128).astype(np.uint8)
         bright = (gray > 128).astype(np.uint8)
-
         contour_dark = self._largest_contour(dark)
         contour_bright = self._largest_contour(bright)
         if contour_dark is None or contour_bright is None:
             return None
-
         height, width = gray.shape
         full_dark = self._spans_frame(contour_dark, width, height)
         full_bright = self._spans_frame(contour_bright, width, height)
-
         if full_dark and not full_bright:
             return bright
         if full_bright and not full_dark:
             return dark
-
         area_dark = cv2.contourArea(contour_dark)
         area_bright = cv2.contourArea(contour_bright)
         return dark if area_dark <= area_bright else bright
 
     @staticmethod
     def _largest_contour(mask):
-        """The contour with the largest area, or None."""
         contours, _ = cv2.findContours(
             mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
         if not contours:
@@ -322,7 +340,6 @@ class BadAppleArm(Node):
 
     @staticmethod
     def _spans_frame(contour, width, height):
-        """True if the contour touches all four borders of the frame."""
         points = contour.reshape(-1, 2)
         xs = points[:, 0]
         ys = points[:, 1]
@@ -330,16 +347,6 @@ class BadAppleArm(Node):
                 and xs.max() >= width - 3 and ys.max() >= height - 3)
 
     def _silhouette_path(self, contours, width, height, tool):
-        """Map every contour onto the paper and join the loops.
-
-        The full video frame is mapped onto the paper with a fixed scale, so
-        the character keeps its position and proportions from frame to frame
-        (640x480 maps exactly onto the 0.80 x 0.60 m sheet).  Each loop is
-        lightly smoothed to remove the pixel staircase, resampled at
-        ``LOOP_SPACING`` and entered at the point closest to the previous
-        loop's exit.  The returned ``pen_up`` arc-length ranges mark the
-        jumps between loops so the ink rendering can skip them.
-        """
         scale = min(self.size[0] / float(width),
                     self.size[1] / float(height)) * 0.90
         offset = self.origin + (
@@ -387,40 +394,40 @@ class BadAppleArm(Node):
 
         with self._lock:
             pending = self._pending_path
-            pending_pen_up = self._pending_pen_up
+            pending_pen_up = getattr(self, '_pending_pen_up', None)
             tracker_point = self._pending_tracker
             self._pending_path = None
-            self._pending_pen_up = None
+            self._pending_tracker = None
 
         if tracker_point is not None:
             self.tracker.predict()
             self.tracker.update(tracker_point)
 
         if not self.enabled:
-            self._publish_command(0.0, 0.0)
+            for arm in self.arms:
+                self._publish_command(arm, 0.0, 0.0)
             self._publish_state()
             return
 
         if self.path is None:
-            # Waiting for the first silhouette of the video.
             if pending is not None:
                 self._start_stroke(pending, pending_pen_up)
                 self._approach(dt)
             else:
-                self._publish_command(0.0, 0.0)
+                for arm in self.arms:
+                    self._publish_command(arm, 0.0, 0.0)
         elif self.completed:
-            # Keep the finished drawing on the paper for a moment, then
-            # adopt the latest pending silhouette as the next pose.
             if self.hold_remaining > 0.0:
                 self.hold_remaining = max(0.0, self.hold_remaining - dt)
-                self._publish_command(0.0, 0.0)
+                for arm in self.arms:
+                    self._publish_command(arm, 0.0, 0.0)
             elif pending is not None:
                 self._start_stroke(pending, pending_pen_up)
                 self._approach(dt)
             else:
-                self._publish_command(0.0, 0.0)
+                for arm in self.arms:
+                    self._publish_command(arm, 0.0, 0.0)
         elif self.approaching:
-            # Pen up: move to the start of the silhouette without inking.
             self._approach(dt)
         else:
             self.stroke_time += dt
@@ -428,7 +435,6 @@ class BadAppleArm(Node):
             self.lap_distance += self.speed * dt
             self._follow_path(dt)
             if self.stroke_time >= self.profile.total_time:
-                # One complete contour has been drawn.
                 self.completed = True
                 self.hold_remaining = self.stroke_hold
                 self.speed = 0.0
@@ -436,11 +442,11 @@ class BadAppleArm(Node):
         self._publish_state()
 
     def _start_stroke(self, path, pen_up=None):
-        """Adopt a new line-art pose and prepare a pen-up move to its start."""
         if path is None or len(path) < 2:
             return
         path = np.asarray(path, dtype=float)
-        self.ink_width = 0.007
+        for arm in self.arms:
+            arm.ink_width = 0.007
 
         deltas = np.diff(path, axis=0)
         lengths = np.linalg.norm(deltas, axis=1)
@@ -449,9 +455,14 @@ class BadAppleArm(Node):
         if total <= 1e-6:
             return
 
-        old_path = self.path
-        old_pen_up = self.pen_up
-        old_cumulative = self.cumulative
+        # Keep the just-completed stroke fully visible while the arms travel
+        # pen-up to the next pose (flicker-free carryover, opaque -- no faint
+        # ghost frames).
+        for arm in self.arms:
+            if arm.path is not None and arm.cumulative is not None:
+                arm.latest_completed = (
+                    arm.path, arm.pen_up, arm.cumulative)
+
         self.path = path
         self.pen_up = [tuple(pair) for pair in (pen_up or [])]
         self.cumulative = cumulative
@@ -462,63 +473,66 @@ class BadAppleArm(Node):
         self.speed = 0.0
         self.lap_time = 0.0
         self.lap_distance = 0.0
-        self.ink_distance = 0.0
-        # Keep the latest completed pose fully visible while the arm travels
-        # pen-up to the next pose, so the paper never blanks out.
-        if old_path is not None and old_cumulative is not None:
-            self.latest_completed = (
-                old_path, old_pen_up, old_cumulative)
-        # Keep the two previous poses as fading afterimages.  They make the
-        # fast stroke cadence read as a motion trail instead of the drawing
-        # blinking on and off.
-        self.older_strips = self.previous_strips
-        self.previous_strips = (
-            self._strips_of(old_path, old_pen_up)
-            if old_path is not None else [])
-        # New pose, fresh sheet: the previous silhouette is replaced instead
-        # of accumulating into an unreadable black blob.
+        # New pose: arm states are re-initialised below per arm.
         self.completed = False
         self.hold_remaining = 0.0
         self.lap_count += 1
         self.path_version += 1
-        distance = float(np.linalg.norm(self.actual[0:2] - path[0]))
+        distance = float(np.linalg.norm(
+            self.arms[0].actual[0:2] - path[0]))
         self.approaching = distance > self.approach_tolerance
         self.approach_time = 0.0
 
-    def _approach(self, dt):
-        """Move the pen to the start of the stroke with the pen lifted."""
-        start = self.path[0]
-        self.desired = np.array(
-            [start[0], start[1], self.tool_angle])
-        q_des, info = self._solve_ik(self.desired.copy())
-        self.ik_info = info
-        self._apply_joint_command(q_des, dt)
+        # Both arms follow the same shared path (arm 2 mirrors via its mount).
+        for arm in self.arms:
+            arm.path = path
+            arm.pen_up = self.pen_up
+            arm.cumulative = cumulative
+            arm.profile = self.profile
+            arm.stroke_time = 0.0
+            arm.speed = 0.0
+            arm.lap_time = 0.0
+            arm.lap_distance = 0.0
+            arm.ink_distance = 0.0
+            arm.completed = False
+            arm.hold_remaining = 0.0
+            arm.approaching = distance > self.approach_tolerance
+            arm.approach_time = 0.0
+            arm.desired = np.array(
+                [path[0][0], path[0][1], self.tool_angle])
 
+    def _approach(self, dt):
+        start = self.path[0]
+        for arm in self.arms:
+            arm.desired = np.array(
+                [start[0], start[1], self.tool_angle])
+            q_des, info = self._solve_ik(arm, arm.desired.copy())
+            arm.ik_info = info
+            self._apply_joint_command(arm, q_des, dt)
         self.approach_time += dt
-        error = float(np.linalg.norm(self.actual[0:2] - start))
+        error = float(np.linalg.norm(
+            self.arms[0].actual[0:2] - start))
         if error <= self.approach_tolerance or self.approach_time > 1.5:
-            # The trajectory clock starts once the pen is on the paper.
             self.approaching = False
             self.stroke_time = 0.0
             self.lap_time = 0.0
             self.lap_distance = 0.0
         self.speed = 0.0
-        self._publish_command(0.0, 0.0)
+        for arm in self.arms:
+            self._publish_command(arm, 0.0, 0.0)
 
-    def _apply_joint_command(self, q_des, dt):
-        """Rate limit and integrate a joint command (actuator constraint)."""
+    def _apply_joint_command(self, arm, q_des, dt):
         max_step = self.joint_velocity_limit * dt
-        delta = q_des - self.q_cmd
+        delta = q_des - arm.q_cmd
         norm = float(np.linalg.norm(delta))
         if norm > max_step:
             delta *= max_step / norm
-        self.q_cmd = self.q_cmd + delta
-        self.qd = delta / dt
-        self.q = self.q_cmd.copy()
-        self.actual = self.arm.forward_kinematics(self.q)
+        arm.q_cmd = arm.q_cmd + delta
+        arm.qd = delta / dt
+        arm.q = arm.q_cmd.copy()
+        arm.actual = arm.kin.forward_kinematics(arm.q)
 
     def _follow_path(self, dt):
-        """Follow the reference path with the trajectory + IK pipeline."""
         s = self.profile.distance(self.stroke_time)
         total = float(self.cumulative[-1])
         if s > total:
@@ -526,104 +540,60 @@ class BadAppleArm(Node):
         point = self._interpolate(s)
         tangent = self._tangent(s)
         if point is None:
-            self._publish_command(0.0, 0.0)
+            for arm in self.arms:
+                self._publish_command(arm, 0.0, 0.0)
             return
 
         self.speed = self.profile.velocity(self.stroke_time)
-
-        # The wrist holds the pen at a constant angle, like the pen holder of
-        # a plotter.  Following the contour tangent with the wrist would ask
-        # the 3R arm to rotate the tool through a full turn on every closed
-        # silhouette, which the joint limits cannot provide.
         self.last_tangent = tangent
         self.desired = np.array(
             [point[0], point[1], self.tool_angle])
-        target = self.desired.copy()
 
-        # Weighted task: the position error dominates the orientation error.
-        q_des, info = self._solve_ik(target)
-        self.ik_info = info
+        for arm in self.arms:
+            target = self.desired.copy()
+            q_des, info = self._solve_ik(arm, target)
+            arm.ik_info = info
+            self._apply_joint_command(arm, q_des, dt)
 
-        # Joint velocity limit (actuator constraint).
-        self._apply_joint_command(q_des, dt)
-
-        # The drawn line is the reference contour itself, sampled by arc
-        # length.  Using the reference (instead of the 50 Hz tool samples)
-        # gives a smooth ink line even when the arm moves fast.
         self.ink_distance = s
+        for arm in self.arms:
+            self._publish_command(arm, self.speed, float(np.mean(arm.qd)))
 
-        self._publish_command(self.speed, float(np.mean(self.qd)))
-
-    def _joint_limits(self):
-        """Joint limits of the current kinematic branch.
-
-        A planar arm with three revolute joints has two branches (the elbow
-        folded to the left or to the right).  Switching the branch in the
-        middle of a stroke makes the tool sweep across the whole workspace,
-        so the elbow is mechanically limited to the branch that is used.
-        """
+    def _joint_limits(self, arm):
         lower, upper = (JOINT_LIMITS[0].copy(), JOINT_LIMITS[1].copy())
-        if self.q_cmd[1] >= 0.0:
+        if arm.q_cmd[1] >= 0.0:
             lower[1] = 0.02
         else:
             upper[1] = -0.02
         return lower, upper
 
-    def _solve_ik(self, target):
-        """Solve the inverse kinematics with analytic seeds.
-
-        The damped least squares solver is a local method, so it is started
-        from the analytic solution of the two link chain (both elbow
-        branches) in addition to the warm start.  The best candidate -- the
-        one with the smallest position error -- is used, which makes the
-        tracking robust even when the wrist approaches its limit.
-        """
-        limits = self._joint_limits()
-        seeds = [self.q_cmd]
+    def _solve_ik(self, arm, target):
+        limits = self._joint_limits(arm)
+        seeds = [arm.q_cmd]
         try:
-            for candidate in self.arm.analytic_ik(target, joint_limits=limits):
-                # Keep the branch of the arm that is currently used.
-                if np.sign(candidate[1]) == np.sign(self.q_cmd[1]):
+            for candidate in arm.kin.analytic_ik(target, joint_limits=limits):
+                if np.sign(candidate[1]) == np.sign(arm.q_cmd[1]):
                     seeds.append(candidate)
         except (ValueError, ZeroDivisionError):
             pass
 
         candidates = []
         for seed in seeds:
-            candidates.append(self.arm.inverse_kinematics(
-                seed,
-                target,
-                damping=self.damping,
-                max_iter=self.max_iterations,
-                joint_limits=limits,
-                orientation_weight=self.orientation_weight,
-            ))
-        # Fallback: a pure position task.  When the wrist runs into its
-        # limit the pen angle cannot be held any more -- the position has to
-        # win, because that is where the pen draws.
-        candidates.append(self.arm.inverse_kinematics(
-            self.q_cmd,
-            target,
-            damping=self.damping,
-            max_iter=self.max_iterations,
-            joint_limits=limits,
-            orientation_weight=0.0,
-        ))
+            candidates.append(arm.kin.inverse_kinematics(
+                seed, target, damping=self.damping, max_iter=self.max_iterations,
+                joint_limits=limits, orientation_weight=self.orientation_weight))
+        candidates.append(arm.kin.inverse_kinematics(
+            arm.q_cmd, target, damping=self.damping, max_iter=self.max_iterations,
+            joint_limits=limits, orientation_weight=0.0))
 
         best_q = None
         best_info = None
         best_score = None
         for q, info in candidates:
-            pose = self.arm.forward_kinematics(q)
-            position_error = float(np.linalg.norm(
-                pose[0:2] - target[0:2]))
+            pose = arm.kin.forward_kinematics(q)
+            position_error = float(np.linalg.norm(pose[0:2] - target[0:2]))
             orientation_error = abs(_angle_difference(pose[2], target[2]))
-            # The regularisation keeps the solver in the current branch of
-            # the kinematic chain: switching the elbow over would give a
-            # slightly better position, but the joint space distance is
-            # large and the rate limited arm would need seconds to get
-            # there.
-            joint_distance = float(np.linalg.norm(q - self.q_cmd))
+            joint_distance = float(np.linalg.norm(q - arm.q_cmd))
             score = (position_error
                      + self.ik_regularization * joint_distance
                      + 0.02 * orientation_error)
@@ -634,11 +604,11 @@ class BadAppleArm(Node):
 
         if best_info is not None:
             best_info['position_residual'] = float(np.linalg.norm(
-                self.arm.forward_kinematics(best_q)[0:2] - target[0:2]))
-        return best_q, best_info
+                arm.kin.forward_kinematics(best_q)[0:2] - target[0:2]))
+        self.ik_info = best_info or self.ik_info
+        return best_q, self.ik_info
 
     def _interpolate(self, s):
-        """Return the workspace point at arc length ``s``."""
         if self.path is None or self.cumulative is None:
             return None
         s = max(0.0, min(float(self.cumulative[-1]), float(s)))
@@ -652,7 +622,6 @@ class BadAppleArm(Node):
         return self.path[index - 1] * (1.0 - alpha) + self.path[index] * alpha
 
     def _tangent(self, s):
-        """Direction of travel at arc length ``s`` (radians)."""
         if self.path is None:
             return 0.0
         eps = 0.01
@@ -666,9 +635,8 @@ class BadAppleArm(Node):
         return float(math.atan2(delta[1], delta[0]))
 
     def _point_at(self, path, cumulative, s):
-        """Interpolate the path point at arc length ``s``."""
         total = float(cumulative[-1])
-        s = min(max(s, 0.0), total)
+        s = min(max(s, 0.0, ), total)
         index = int(np.searchsorted(cumulative, s, side='right'))
         index = min(max(index, 1), len(cumulative) - 1)
         a = (s - cumulative[index - 1]) / max(
@@ -676,12 +644,6 @@ class BadAppleArm(Node):
         return path[index - 1] * (1.0 - a) + path[index] * a
 
     def _strips_of(self, path, pen_up, upto=None):
-        """Split a path into strips, skipping the pen-up jumps.
-
-        With ``upto`` given (an arc length) only the part drawn so far is
-        returned; otherwise the whole path is split.  Used both for the live
-        ink and for the ghost afterimages.
-        """
         if path is None or len(path) < 2:
             return []
         deltas = np.diff(path, axis=0)
@@ -711,53 +673,47 @@ class BadAppleArm(Node):
                 strips.append(np.asarray(strip))
         return strips
 
-    def _drawn_ink(self):
-        """The strips of line art drawn so far (pen-up jumps excluded).
+    def _drawn_ink(self, arm):
+        """Ink strips drawn so far by ``arm``.
 
-        While the arm is travelling pen-up to the next pose the previous
-        completed drawing stays fully visible, so the paper never blanks out
-        and the flicker disappears.
+        While the arm travels pen-up to the next pose the previous completed
+        drawing stays fully visible (opaque), so the paper never blanks out
+        and there is no flicker.  No faint ghost frames are emitted.
         """
-        path = self.path
-        cumulative = self.cumulative
-        pen_up = self.pen_up
-        s = max(0.0, min(float(self.ink_distance), float(cumulative[-1]))) if cumulative is not None else 0.0
-        if s <= 1e-6 and not self.completed and self.latest_completed is not None:
-            path, pen_up, cumulative = self.latest_completed
+        path = arm.path
+        cumulative = arm.cumulative
+        pen_up = arm.pen_up
+        s = (max(0.0, min(float(arm.ink_distance),
+                          float(cumulative[-1])))
+             if cumulative is not None else 0.0)
+        if s <= 1e-6 and not arm.completed and arm.latest_completed is not None:
+            path, pen_up, cumulative = arm.latest_completed
             s = float(cumulative[-1])
         return self._strips_of(path, pen_up, s)
 
     # -- publishing --------------------------------------------------------
-    def _publish_command(self, speed, effort):
-        """Publish the joint command and the tool pose."""
+    def _publish_command(self, arm, speed, effort):
         stamp = self.get_clock().now().to_msg()
-
         joints = JointState()
         joints.header.stamp = stamp
-        joints.name = list(JOINT_NAMES)
-        joints.position = [float(v) for v in self.q_cmd]
-        joints.velocity = [float(v) for v in self.qd]
+        joints.name = list(arm.joint_names)
+        joints.position = [float(v) for v in arm.q_cmd]
+        joints.velocity = [float(v) for v in arm.qd]
         self.joint_pub.publish(joints)
         self.joint_state_pub.publish(joints)
 
         pose = PoseStamped()
         pose.header.stamp = stamp
         pose.header.frame_id = 'base_link'
-        pose.pose.position.x = float(self.actual[0])
-        pose.pose.position.y = float(self.actual[1])
+        world = arm.world_position()
+        pose.pose.position.x = float(world[0])
+        pose.pose.position.y = float(world[1])
         pose.pose.position.z = PAPER_Z
-        pose.pose.orientation.z = math.sin(self.actual[2] / 2.0)
-        pose.pose.orientation.w = math.cos(self.actual[2] / 2.0)
+        pose.pose.orientation.z = math.sin(arm.actual[2] / 2.0)
+        pose.pose.orientation.w = math.cos(arm.actual[2] / 2.0)
         self.pose_pub.publish(pose)
 
     def _publish_state(self):
-        """Publish the planned path and the RViz markers.
-
-        The control loop runs at 50 Hz, but the path only changes once per
-        stroke and the markers are comfortable at display rate.  Keeping the
-        heavy messages off the 50 Hz path keeps RViz smooth even when it has
-        to fall back to software rendering.
-        """
         now = self.get_clock().now()
         stamp = now.to_msg()
         now_s = now.nanoseconds * 1e-9
@@ -786,87 +742,71 @@ class BadAppleArm(Node):
 
         markers = MarkerArray()
 
-        ink = self._drawn_ink()
-        # The previous poses stay visible as faint cyan afterimages while
-        # the next one is drawn, so pose changes read as a continuous
-        # animation rather than a wipe.
-        elapsed = max(0.0, self.stroke_time)
-        ghost_alpha = 0.25 + 0.25 * math.exp(-elapsed / 0.6)
-        for index, strip in enumerate(self.older_strips[:8]):
-            markers.markers.append(self._line_marker(
-                stamp, 'ghost_old', index, strip, GHOST_OLD_Z,
-                (0.45, 0.75, 1.0, 0.10), max(0.005, self.ink_width * 0.85)))
-        for index in range(len(self.older_strips), 8):
-            markers.markers.append(self._line_marker(
-                stamp, 'ghost_old', index, [], GHOST_OLD_Z,
-                (0.0, 0.0, 0.0, 0.0), 0.005))
-        for index, strip in enumerate(self.previous_strips[:8]):
-            markers.markers.append(self._line_marker(
-                stamp, 'ghost', index, strip, GHOST_Z,
-                (0.55, 0.85, 1.0, ghost_alpha),
-                max(0.005, self.ink_width * 0.85)))
-        for index in range(len(self.previous_strips), 8):
-            markers.markers.append(self._line_marker(
-                stamp, 'ghost', index, [], GHOST_Z,
-                (0.0, 0.0, 0.0, 0.0), 0.005))
-        # The ink is one marker per loop so the pen-up jumps between loops
-        # never appear as drawn lines.
-        for index, strip in enumerate(ink[:8]):
-            markers.markers.append(self._line_marker(
-                stamp, 'ink', index, strip, INK_Z,
-                (0.03, 0.04, 0.07, 1.0), self.ink_width))
-        for index in range(len(ink), 8):
-            markers.markers.append(self._line_marker(
-                stamp, 'ink', index, [], INK_Z,
-                (0.0, 0.0, 0.0, 0.0), 0.005))
+        # Ink for each arm (opaque, no faint ghost frames).
+        for index, arm in enumerate(self.arms):
+            ink = self._drawn_ink(arm)
+            z = INK_Z if not arm.mirrored else INK_Z_2
+            for strip_index, strip in enumerate(ink[:8]):
+                markers.markers.append(self._line_marker(
+                    stamp, f'ink_{arm.name}', strip_index, strip, z,
+                    (0.03, 0.04, 0.07, 1.0), arm.ink_width))
+            for strip_index in range(len(ink), 8):
+                markers.markers.append(self._line_marker(
+                    stamp, f'ink_{arm.name}', strip_index, [], z,
+                    (0.0, 0.0, 0.0, 0.0), 0.005))
 
-        desired = Marker()
-        desired.header.stamp = stamp
-        desired.header.frame_id = 'base_link'
-        desired.ns = 'target'
-        desired.id = 3
-        desired.type = Marker.SPHERE
-        desired.action = Marker.ADD
-        desired.pose.position.x = float(self.desired[0])
-        desired.pose.position.y = float(self.desired[1])
-        desired.pose.position.z = INK_Z + 0.012
-        desired.pose.orientation.w = 1.0
-        desired.scale.x = 0.014
-        desired.scale.y = 0.014
-        desired.scale.z = 0.014
-        desired.color.r = 1.0
-        desired.color.g = 0.35
-        desired.color.b = 0.1
-        desired.color.a = 0.9
-        markers.markers.append(desired)
+        # Target + tip for each arm.
+        for index, arm in enumerate(self.arms):
+            desired = Marker()
+            desired.header.stamp = stamp
+            desired.header.frame_id = 'base_link'
+            desired.ns = f'target_{arm.name}'
+            desired.id = 3 + index
+            desired.type = Marker.SPHERE
+            desired.action = Marker.ADD
+            world = arm.world_position()
+            desired.pose.position.x = float(arm.desired[0])
+            desired.pose.position.y = float(arm.desired[1])
+            if arm.mirrored:
+                desired.pose.position.x = float(
+                    2.0 * CANVAS_CENTER[0] - arm.desired[0])
+                desired.pose.position.y = float(
+                    2.0 * CANVAS_CENTER[1] - arm.desired[1])
+            desired.pose.position.z = INK_Z + 0.012
+            desired.pose.orientation.w = 1.0
+            desired.scale.x = 0.014
+            desired.scale.y = 0.014
+            desired.scale.z = 0.014
+            desired.color.r = 1.0 if not arm.mirrored else 0.2
+            desired.color.g = 0.35 if not arm.mirrored else 0.2
+            desired.color.b = 0.1 if not arm.mirrored else 0.9
+            desired.color.a = 0.9
+            markers.markers.append(desired)
 
-        # A small glowing dot at the pen tip: it makes the drawing point
-        # instantly readable, like the spot of a laser.
-        tip = Marker()
-        tip.header.stamp = stamp
-        tip.header.frame_id = 'base_link'
-        tip.ns = 'tip'
-        tip.id = 4
-        tip.type = Marker.SPHERE
-        tip.action = Marker.ADD
-        tip.pose.position.x = float(self.actual[0])
-        tip.pose.position.y = float(self.actual[1])
-        tip.pose.position.z = INK_Z + 0.0025
-        tip.pose.orientation.w = 1.0
-        tip.scale.x = 0.013
-        tip.scale.y = 0.013
-        tip.scale.z = 0.013
-        tip.color.r = 0.15
-        tip.color.g = 0.95
-        tip.color.b = 1.0
-        tip.color.a = 0.95
-        markers.markers.append(tip)
+            tip = Marker()
+            tip.header.stamp = stamp
+            tip.header.frame_id = 'base_link'
+            tip.ns = f'tip_{arm.name}'
+            tip.id = 4 + index
+            tip.type = Marker.SPHERE
+            tip.action = Marker.ADD
+            tip.pose.position.x = float(world[0])
+            tip.pose.position.y = float(world[1])
+            tip.pose.position.z = INK_Z + 0.0025
+            tip.pose.orientation.w = 1.0
+            tip.scale.x = 0.013
+            tip.scale.y = 0.013
+            tip.scale.z = 0.013
+            tip.color.r = 0.15 if not arm.mirrored else 0.2
+            tip.color.g = 0.95 if not arm.mirrored else 0.2
+            tip.color.b = 1.0 if not arm.mirrored else 0.9
+            tip.color.a = 0.95
+            markers.markers.append(tip)
 
         self.marker_pub.publish(markers)
 
     @staticmethod
     def _line_marker(stamp, namespace, marker_id, points, z, color, width):
-        """Build a LINE_STRIP marker (or a DELETE when there is no line)."""
         marker = Marker()
         marker.header.stamp = stamp
         marker.header.frame_id = 'base_link'
@@ -888,9 +828,7 @@ class BadAppleArm(Node):
             marker.points.append(p)
         return marker
 
-    @staticmethod
-    def _downsample(points, maximum):
-        """Reduce a polyline to at most ``maximum`` points."""
+    def _downsample(self, points, maximum):
         if points is None or len(points) < 2:
             return []
         points = np.asarray(points, dtype=float)
@@ -901,7 +839,6 @@ class BadAppleArm(Node):
         return reduced
 
     def _machine_state(self):
-        """High level plotter state for the dashboard."""
         if self.path is None:
             return 'IDLE'
         if self.approaching:
@@ -911,17 +848,15 @@ class BadAppleArm(Node):
         return 'DRAWING'
 
     def _publish_telemetry(self):
-        """Publish the control telemetry as JSON."""
         stamp = self.get_clock().now().to_msg()
-        # The tracking error only makes sense while the pen is on the paper;
-        # during the pen-up move the dashboard shows the travel distance.
+        arm0 = self.arms[0]
         if self.approaching:
             error = 0.0
             travel = float(np.linalg.norm(
-                self.desired[0:2] - self.actual[0:2]))
+                self.desired[0:2] - arm0.actual[0:2]))
         else:
             error = float(np.linalg.norm(
-                self.desired[0:2] - self.actual[0:2]))
+                self.desired[0:2] - arm0.actual[0:2]))
             travel = 0.0
         progress = 0.0
         if self.cumulative is not None and self.cumulative[-1] > 1e-6:
@@ -932,10 +867,10 @@ class BadAppleArm(Node):
         payload = {
             'stamp': stamp.sec + stamp.nanosec * 1e-9,
             'machine_state': self._machine_state(),
-            'joint_positions': [float(v) for v in self.q_cmd],
-            'joint_velocities': [float(v) for v in self.qd],
-            'joint_names': list(JOINT_NAMES),
-            'tool': [float(v) for v in self.actual],
+            'joint_positions': [float(v) for v in arm0.q_cmd],
+            'joint_velocities': [float(v) for v in arm0.qd],
+            'joint_names': list(ALL_JOINT_NAMES),
+            'tool': [float(v) for v in arm0.actual],
             'desired': [float(v) for v in self.desired],
             'error_mm': error * 1000.0,
             'travel_mm': travel * 1000.0,
@@ -949,8 +884,10 @@ class BadAppleArm(Node):
             'path_bounds': ([float(v) for v in self.path.min(axis=0)]
                             + [float(v) for v in self.path.max(axis=0)])
             if self.path is not None else [0.0, 0.0, 0.0, 0.0],
+            'arm_count': self.arm_count,
             'trail': [[float(p[0]), float(p[1])]
-                      for strip in self._drawn_ink()
+                      for arm in self.arms
+                      for strip in self._drawn_ink(arm)
                       for p in self._downsample(strip, 60)],
             'path': [[float(p[0]), float(p[1])]
                      for p in self._downsample(self.path, 160)]
@@ -981,10 +918,6 @@ class BadAppleArm(Node):
 
     def _on_reset(self, request, response):
         self.ink_distance = 0.0
-        self.pen_up = []
-        self.previous_strips = []
-        self.older_strips = []
-        self.latest_completed = None
         self.path = None
         self.cumulative = None
         self.profile = None
@@ -993,29 +926,28 @@ class BadAppleArm(Node):
         self.hold_remaining = 0.0
         self.last_tangent = None
         self.path_version += 1
-        self.ink_width = 0.007
-        with self._lock:
-            self._pending_path = None
-            self._pending_pen_up = None
-        workspace_center = self.origin + self.size / 2.0
-        self.q_cmd, _ = self.arm.inverse_kinematics(
-            self.q_cmd,
-            np.array([workspace_center[0], workspace_center[1], 0.0]),
-            damping=self.damping,
-            max_iter=60,
-            orientation_weight=self.orientation_weight,
-        )
-        self.q = self.q_cmd.copy()
-        self.qd = np.zeros(3)
-        self.actual = self.arm.forward_kinematics(self.q)
-        self.desired = np.array(
-            [workspace_center[0], workspace_center[1], self.tool_angle])
+        for arm in self.arms:
+            arm.latest_completed = None
+            arm.path = None
+            arm.cumulative = None
+            arm.profile = None
+            arm.completed = False
+            arm.approaching = False
+            arm.hold_remaining = 0.0
+            arm.last_tangent = None
+            arm.ink_distance = 0.0
+            arm.reset_to_center(self.damping, self.max_iterations,
+                                self.orientation_weight)
         self.stroke_time = 0.0
         self.speed = 0.0
         self.lap_time = 0.0
         self.lap_distance = 0.0
         self.lap_count = 0
-        self.last_tangent = None
+        self.desired = np.array(
+            [0.0, 0.0, self.tool_angle])
+        with self._lock:
+            self._pending_path = None
+            self._pending_tracker = None
         response.success = True
         response.message = 'arm reset'
         return response
@@ -1030,8 +962,6 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     except Exception:
-        # The ROS context can already be torn down when launch stops the
-        # process (SIGINT / SIGTERM); that is a normal shutdown, not an error.
         if rclpy.ok():
             raise
     finally:

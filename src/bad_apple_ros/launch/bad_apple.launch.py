@@ -22,7 +22,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 
 def generate_launch_description():
     share = get_package_share_directory('bad_apple_ros')
-    urdf_path = os.path.join(share, 'urdf', 'bad_apple_arm.urdf')
+    urdf_path = os.path.join(share, 'urdf', 'ur10e.urdf')
     rviz_config = os.path.join(share, 'config', 'bad_apple.rviz')
 
     with open(urdf_path, 'r', encoding='utf-8') as handle:
