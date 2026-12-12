@@ -1,0 +1,27 @@
+# ==============================================================================
+# Optional GPU / DRM passthrough for RViz
+#
+# RViz is a 3D application: without access to the host GPU it falls back to
+# Mesa's llvmpipe software renderer, which can easily eat several CPU cores
+# and makes the view flicker.  Mounting /dev/dri gives the container the
+# render node of the host GPU.
+#
+# This file is selected automatically by run_bad_apple.sh when /dev/dri
+# exists.  The script reads the group ids of the host device nodes (they are
+# different on every distribution) and exports them as
+# BAD_APPLE_VIDEO_GID / BAD_APPLE_RENDER_GID.
+#
+# Use it manually like this:
+#
+#   BAD_APPLE_VIDEO_GID=$(stat -c %g /dev/dri/card1) \
+#   BAD_APPLE_RENDER_GID=$(stat -c %g /dev/dri/renderD128) \
+#   docker compose -f compose.yaml -f compose.gpu.yaml up -d ros2-dev
+# ==============================================================================
+
+services:
+  ros2-dev:
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${BAD_APPLE_VIDEO_GID:?set BAD_APPLE_VIDEO_GID (see compose.gpu.yaml)}"
+      - "${BAD_APPLE_RENDER_GID:?set BAD_APPLE_RENDER_GID (see compose.gpu.yaml)}"

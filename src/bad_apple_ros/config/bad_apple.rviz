@@ -1,19 +1,9 @@
-Panels:
-  - Class: rviz_common/Displays
-    Name: Displays
-    Property Tree Widget:
-      Expanded:
-        - /Global Options1
-        - /RobotModel1
-        - /TF1
-      Splitter Ratio: 0.5
-    Tree Height: 600
 Visualization Manager:
   Class: ""
   Displays:
     - Class: rviz_default_plugins/Grid
       Name: Grid
-      Enabled: true
+      Enabled: false
       Cell Size: 0.1
       Plane Cell Count: 20
       Color: 120; 120; 120
@@ -30,7 +20,7 @@ Visualization Manager:
         Reliability Policy: Reliable
       Visual Enabled: true
       Collision Enabled: false
-      Alpha: 0.70
+      Alpha: 1.0
       Description File: ""
       Description Source: Topic
       Description Format: URDF
@@ -72,13 +62,13 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Reliable
       Line Style: Lines
-      Line Width: 0.010
-      Color: 0; 200; 255
-      Alpha: 0.50
+      Line Width: 0.0035
+      Color: 40; 220; 255
+      Alpha: 0.45
       Buffer Length: 1
   Enabled: true
   Global Options:
-    Background Color: 30; 32; 38
+    Background Color: 16; 18; 24
     Fixed Frame: world
     Frame Rate: 30
   Name: root
@@ -98,13 +88,13 @@ Visualization Manager:
       Class: rviz_default_plugins/Orbit
       Name: Current View
       Target Frame: <Fixed Frame>
-      Distance: 1.45
-      Pitch: 1.22
-      Yaw: 0.52
+      Distance: 1.48
+      Pitch: 1.12
+      Yaw: 0.60
       Focal Point:
-        X: 0.38
-        Y: 0.25
-        Z: 0.17
+        X: 0.35
+        Y: 0.21
+        Z: 0.16
       Near Clip Distance: 0.01
       Invert Z Axis: false
       Value: true
@@ -113,7 +103,7 @@ Window Geometry:
   Displays:
     collapsed: false
   Height: 900
-  Hide Left Dock: false
+  Hide Left Dock: true
   Hide Right Dock: false
   QMainWindow State: 000000ff00000000fd0000000400000000000001f30000035afc0200000002fb000000100044006900730070006c0061000073002000000002a00000035afc02000001ff00000361000003e00000c700fffffffb0000000a0056006c0065006f00200000000000000000000000000000000000
   Width: 1400

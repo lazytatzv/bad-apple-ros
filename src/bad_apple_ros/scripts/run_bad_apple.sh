@@ -37,10 +37,43 @@ find_project_root() {
 }
 
 PROJECT_DIR="$(find_project_root)"
-COMPOSE_FILE="${PROJECT_DIR}/compose.yaml"
+COMPOSE_ARGS=(-f "${PROJECT_DIR}/compose.yaml")
 IMAGE="bad-apple-ros:latest"
 AUDIO_FILE="${HOME}/.cache/bad_apple_ros/bad_apple.wav"
 BRIDGE_PORT_START="${BAD_APPLE_BRIDGE_PORT:-8765}"
+
+# ---------------------------------------------------------------------------
+# GPU / DRM passthrough
+# ---------------------------------------------------------------------------
+# RViz is a 3D application.  Without the host GPU it falls back to llvmpipe,
+# which uses several CPU cores and makes the 3D view flicker.  If /dev/dri
+# exists, the container gets the DRM devices and the group ids of the host
+# device nodes (those ids differ between distributions).
+GPU_OVERRIDE="${PROJECT_DIR}/compose.gpu.yaml"
+GPU_AVAILABLE=0
+CARD_DEVICE=""
+RENDER_DEVICE=""
+if [[ -d /dev/dri && -f "${GPU_OVERRIDE}" ]]; then
+  for candidate in /dev/dri/card*; do
+    if [[ -e "${candidate}" ]]; then
+      CARD_DEVICE="${candidate}"
+      break
+    fi
+  done
+  for candidate in /dev/dri/renderD*; do
+    if [[ -e "${candidate}" ]]; then
+      RENDER_DEVICE="${candidate}"
+      break
+    fi
+  done
+  if [[ -n "${CARD_DEVICE}" && -n "${RENDER_DEVICE}" ]]; then
+    BAD_APPLE_VIDEO_GID="$(stat -c '%g' "${CARD_DEVICE}")"
+    BAD_APPLE_RENDER_GID="$(stat -c '%g' "${RENDER_DEVICE}")"
+    export BAD_APPLE_VIDEO_GID BAD_APPLE_RENDER_GID
+    COMPOSE_ARGS+=(-f "${GPU_OVERRIDE}")
+    GPU_AVAILABLE=1
+  fi
+fi
 
 WITH_AUDIO=0
 WITH_RVIZ=0
@@ -57,6 +90,14 @@ for arg in "$@"; do
     *) echo "unknown argument: ${arg}" >&2; exit 2 ;;
   esac
 done
+
+if [[ "${WITH_RVIZ}" -eq 1 ]]; then
+  if [[ "${GPU_AVAILABLE}" -eq 1 ]]; then
+    echo "GPU: ${CARD_DEVICE} + ${RENDER_DEVICE} passed into the container"
+  else
+    echo "warning: /dev/dri unavailable; RViz will use software rendering" >&2
+  fi
+fi
 
 cd "${PROJECT_DIR}"
 
@@ -95,8 +136,9 @@ fi
 # container side cannot query it when it runs without a pseudo TTY.
 TERM_COLS=""
 TERM_LINES=""
-if [[ -r /dev/tty ]]; then
-  TERM_SIZE="$(stty size < /dev/tty 2>/dev/null || true)"
+if { exec 3<>/dev/tty; } 2>/dev/null; then
+  TERM_SIZE="$(stty size <&3 2>/dev/null || true)"
+  exec 3>&-
   TERM_COLS="${TERM_SIZE%% *}"
   TERM_LINES="${TERM_SIZE##* }"
 fi
@@ -113,10 +155,10 @@ fi
 # NOTE: the names are written as "bad_apple""_node" so that the pattern
 # does not match this very command line.
 cleanup_nodes() {
-  docker compose -f "${COMPOSE_FILE}" exec -T ros2-dev bash -lc '
+  docker compose "${COMPOSE_ARGS[@]}" exec -T ros2-dev bash -lc '
     for name in bad_apple""_node bad_apple""_ascii bad_apple""_audio \
                 bad_apple""_arm bad_apple""_dashboard \
-                bad_apple.launch"".py; do
+                bad_apple.launch"".py robot_state""_publisher; do
       pkill -TERM -f "$name" 2>/dev/null || true
     done
     # RViz is started by the launch file with our config; killing the launch
@@ -129,11 +171,11 @@ cleanup_nodes() {
 # Build the container image once.
 if ! docker image inspect "${IMAGE}" >/dev/null 2>&1; then
   echo "building ${IMAGE} ..."
-  docker compose -f "${COMPOSE_FILE}" build ros2-dev
+  docker compose "${COMPOSE_ARGS[@]}" build ros2-dev
 fi
 
 # Make sure the package is built.
-docker compose -f "${COMPOSE_FILE}" run --rm --no-deps -T ros2-dev bash -lc '
+docker compose "${COMPOSE_ARGS[@]}" run --rm --no-deps -T ros2-dev bash -lc '
   source /opt/ros/lyrical/setup.bash
   cd /workspace/ros2_ws
   colcon build --packages-select bad_apple_ros
@@ -146,9 +188,9 @@ docker compose -f "${COMPOSE_FILE}" run --rm --no-deps -T ros2-dev bash -lc '
 #    with "Conflict. The container name ... is already in use".
 # 2) Recreate our own container so that a half dead one cannot block us.
 docker rm -f bad-apple-ros >/dev/null 2>&1 || true
-docker compose -f "${COMPOSE_FILE}" rm -sf ros2-dev >/dev/null 2>&1 || true
+docker compose "${COMPOSE_ARGS[@]}" rm -sf ros2-dev >/dev/null 2>&1 || true
 
-docker compose -f "${COMPOSE_FILE}" up -d ros2-dev
+docker compose "${COMPOSE_ARGS[@]}" up -d ros2-dev
 
 # Clean up nodes that are still running from an earlier session (the
 # container keeps running between the demos, so a crashed session could
@@ -238,7 +280,7 @@ urllib.request.urlopen('${BRIDGE_URL}/ping', timeout=0.5)
   # even when the script is not started from a terminal.  Without it,
   # docker aborts with "cannot attach stdin to a TTY-enabled container
   # because stdin is not a terminal".
-  docker compose -f "${COMPOSE_FILE}" exec -T "${EXEC_ENV[@]}" ros2-dev bash -lc "
+  docker compose "${COMPOSE_ARGS[@]}" exec -T "${EXEC_ENV[@]}" ros2-dev bash -lc "
     source /opt/ros/lyrical/setup.bash
     source /workspace/ros2_ws/install/setup.bash
     # Run the node script directly so that the pid is the node itself and the
@@ -255,7 +297,7 @@ else
   trap cleanup EXIT
   trap 'cleanup; exit 130' INT TERM
 
-  docker compose -f "${COMPOSE_FILE}" exec -T "${EXEC_ENV[@]}" ros2-dev bash -lc "
+  docker compose "${COMPOSE_ARGS[@]}" exec -T "${EXEC_ENV[@]}" ros2-dev bash -lc "
     source /opt/ros/lyrical/setup.bash
     source /workspace/ros2_ws/install/setup.bash
     ros2 launch bad_apple_ros bad_apple.launch.py ${LAUNCH_ARGS}

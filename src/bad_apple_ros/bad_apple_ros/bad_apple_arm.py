@@ -58,6 +58,18 @@ JOINT_NAMES = ('shoulder_joint', 'elbow_joint', 'tool_joint')
 PAPER_Z = 0.244
 ARM_Z = 0.320
 
+# Overlay heights: keep every overlay above the paper so that RViz never
+# z-fights between coplanar surfaces.
+PATH_Z = PAPER_Z + 0.0005
+GHOST_OLD_Z = PAPER_Z + 0.0010
+GHOST_Z = PAPER_Z + 0.0015
+INK_Z = PAPER_Z + 0.0022
+
+# Heavy visualization messages are published at display rate; the path only
+# changes once per stroke.
+MARKER_RATE = 30.0
+PATH_KEEPALIVE = 1.0
+
 
 def _angle_difference(a, b):
     """Signed difference ``a - b`` wrapped to [-pi, pi)."""
@@ -70,14 +82,14 @@ class BadAppleArm(Node):
     def __init__(self):
         super().__init__('bad_apple_arm')
 
-        self.declare_parameter('workspace_origin', [0.22, 0.10])
-        self.declare_parameter('workspace_size', [0.40, 0.32])
-        self.declare_parameter('max_velocity', 0.35)
-        self.declare_parameter('max_acceleration', 1.2)
-        self.declare_parameter('joint_velocity_limit', 2.0)
+        self.declare_parameter('workspace_origin', [0.15, 0.05])
+        self.declare_parameter('workspace_size', [0.60, 0.44])
+        self.declare_parameter('max_velocity', 1.8)
+        self.declare_parameter('max_acceleration', 8.0)
+        self.declare_parameter('joint_velocity_limit', 8.0)
         self.declare_parameter('publish_rate', 50.0)
         self.declare_parameter('path_points', 240)
-        self.declare_parameter('stroke_hold', 0.55)
+        self.declare_parameter('stroke_hold', 0.35)
         self.declare_parameter('approach_tolerance', 0.004)
         self.declare_parameter('orientation_weight', 0.35)
         self.declare_parameter('tool_angle', 0.0)
@@ -146,13 +158,19 @@ class BadAppleArm(Node):
         self.speed = 0.0
         self.lap_time = 0.0
         self.lap_distance = 0.0
-        self.trail = []
+        self.ink_distance = 0.0
+        self.previous_trail = []
+        self.older_trail = []
         self.ik_info = {'iterations': 0, 'residual': 0.0, 'limited': False}
         self.desired = np.zeros(3)
         self.actual = self.arm.forward_kinematics(self.q)
         self.last_tangent = None
         self.path_version = 0
         self.lap_count = 0
+        # Visualization throttling state.
+        self._last_marker_time = -1.0
+        self._last_path_time = -1.0
+        self._published_path_version = -1
         # Plotter state: move to the start of the silhouette without ink,
         # draw one complete contour, then hold the result for a moment.
         self.approaching = False
@@ -171,6 +189,8 @@ class BadAppleArm(Node):
         )
         self.q = self.q_cmd.copy()
         self.actual = self.arm.forward_kinematics(self.q)
+        self.desired = np.array(
+            [workspace_center[0], workspace_center[1], self.tool_angle])
 
         # Character tracker (Kalman filter).
         self.tracker = ConstantVelocityFilter(
@@ -385,6 +405,7 @@ class BadAppleArm(Node):
         if total <= 1e-6:
             return
 
+        old_path = self.path
         self.path = path
         self.cumulative = cumulative
         self.profile = TrapezoidalProfile(
@@ -394,9 +415,15 @@ class BadAppleArm(Node):
         self.speed = 0.0
         self.lap_time = 0.0
         self.lap_distance = 0.0
+        self.ink_distance = 0.0
+        # Keep the two previous silhouettes as fading afterimages.  They make
+        # the fast stroke cadence read as a motion trail instead of the
+        # drawing blinking on and off.
+        self.older_trail = self.previous_trail
+        self.previous_trail = (
+            [p.copy() for p in old_path] if old_path is not None else [])
         # New pose, fresh sheet: the previous silhouette is replaced instead
         # of accumulating into an unreadable black blob.
-        self.trail = []
         self.completed = False
         self.hold_remaining = 0.0
         self.lap_count += 1
@@ -467,12 +494,10 @@ class BadAppleArm(Node):
         # Joint velocity limit (actuator constraint).
         self._apply_joint_command(q_des, dt)
 
-        # The ink trail: keep a point whenever the tool moved.
-        if not self.trail or np.linalg.norm(
-                self.actual[0:2] - self.trail[-1]) > 0.0015:
-            self.trail.append(self.actual[0:2].copy())
-            if len(self.trail) > 20000:
-                del self.trail[:10000]
+        # The drawn line is the reference contour itself, sampled by arc
+        # length.  Using the reference (instead of the 50 Hz tool samples)
+        # gives a smooth ink line even when the arm moves fast.
+        self.ink_distance = s
 
         self._publish_command(self.speed, float(np.mean(self.qd)))
 
@@ -587,6 +612,20 @@ class BadAppleArm(Node):
             return 0.0
         return float(math.atan2(delta[1], delta[0]))
 
+    def _drawn_ink(self):
+        """The part of the reference contour that has been drawn so far."""
+        if self.path is None or self.cumulative is None:
+            return []
+        total = float(self.cumulative[-1])
+        s = max(0.0, min(float(self.ink_distance), total))
+        index = int(np.searchsorted(self.cumulative, s, side='right'))
+        points = [p.copy() for p in self.path[:max(1, index)]]
+        tip = self._interpolate(s)
+        if tip is not None:
+            if not points or np.linalg.norm(points[-1] - tip) > 1e-9:
+                points.append(tip.copy())
+        return points
+
     # -- publishing --------------------------------------------------------
     def _publish_command(self, speed, effort):
         """Publish the joint command and the tool pose."""
@@ -611,67 +650,154 @@ class BadAppleArm(Node):
         self.pose_pub.publish(pose)
 
     def _publish_state(self):
-        """Publish the planned path and the RViz markers."""
-        stamp = self.get_clock().now().to_msg()
+        """Publish the planned path and the RViz markers.
 
-        if self.path is not None:
+        The control loop runs at 50 Hz, but the path only changes once per
+        stroke and the markers are comfortable at display rate.  Keeping the
+        heavy messages off the 50 Hz path keeps RViz smooth even when it has
+        to fall back to software rendering.
+        """
+        now = self.get_clock().now()
+        stamp = now.to_msg()
+        now_s = now.nanoseconds * 1e-9
+
+        if (self.path_version != self._published_path_version
+                or now_s - self._last_path_time >= PATH_KEEPALIVE):
             path = Path()
             path.header.stamp = stamp
             path.header.frame_id = 'base_link'
-            for point in self.path:
-                pose = PoseStamped()
-                pose.header.stamp = stamp
-                pose.header.frame_id = 'base_link'
-                pose.pose.position.x = float(point[0])
-                pose.pose.position.y = float(point[1])
-                pose.pose.position.z = PAPER_Z
-                path.poses.append(pose)
+            if self.path is not None:
+                for point in self.path:
+                    pose = PoseStamped()
+                    pose.header.stamp = stamp
+                    pose.header.frame_id = 'base_link'
+                    pose.pose.position.x = float(point[0])
+                    pose.pose.position.y = float(point[1])
+                    pose.pose.position.z = PATH_Z
+                    path.poses.append(pose)
             self.path_pub.publish(path)
+            self._published_path_version = self.path_version
+            self._last_path_time = now_s
+
+        if now_s - self._last_marker_time < 1.0 / MARKER_RATE:
+            return
+        self._last_marker_time = now_s
 
         markers = MarkerArray()
 
-        trail = Marker()
-        trail.header.stamp = stamp
-        trail.header.frame_id = 'base_link'
-        trail.ns = 'ink'
-        trail.id = 0
-        trail.type = Marker.LINE_STRIP
-        trail.action = Marker.ADD
-        trail.pose.orientation.w = 1.0
-        trail.scale.x = 0.014
-        trail.color.r = 0.05
-        trail.color.g = 0.05
-        trail.color.b = 0.08
-        trail.color.a = 1.0
-        for point in self.trail:
-            p = Point()
-            p.x = float(point[0])
-            p.y = float(point[1])
-            p.z = PAPER_Z + 0.0005
-            trail.points.append(p)
-        markers.markers.append(trail)
+        ink = self._drawn_ink()
+        # The previous two silhouettes fade out while the new stroke is
+        # drawn, which turns the fast pose cadence into a motion trail
+        # instead of a hard clear / redraw.
+        elapsed = max(0.0, self.stroke_time)
+        fade = 0.25 + 0.75 * math.exp(-elapsed / 1.2)
+        markers.markers.append(self._line_marker(
+            stamp, 'ghost_old', 2, self.older_trail, GHOST_OLD_Z,
+            (0.45, 0.75, 1.0, 0.22 * fade), 0.005))
+        markers.markers.append(self._line_marker(
+            stamp, 'ghost', 1, self.previous_trail, GHOST_Z,
+            (0.55, 0.85, 1.0, 0.55 * fade), 0.006))
+        markers.markers.append(self._line_marker(
+            stamp, 'ink', 0, ink, INK_Z,
+            (0.03, 0.04, 0.07, 1.0), 0.008))
 
         desired = Marker()
         desired.header.stamp = stamp
         desired.header.frame_id = 'base_link'
         desired.ns = 'target'
-        desired.id = 1
+        desired.id = 3
         desired.type = Marker.SPHERE
         desired.action = Marker.ADD
         desired.pose.position.x = float(self.desired[0])
         desired.pose.position.y = float(self.desired[1])
-        desired.pose.position.z = PAPER_Z + 0.01
+        desired.pose.position.z = INK_Z + 0.012
         desired.pose.orientation.w = 1.0
-        desired.scale.x = 0.02
-        desired.scale.y = 0.02
-        desired.scale.z = 0.02
+        desired.scale.x = 0.014
+        desired.scale.y = 0.014
+        desired.scale.z = 0.014
         desired.color.r = 1.0
-        desired.color.g = 0.25
+        desired.color.g = 0.35
         desired.color.b = 0.1
-        desired.color.a = 1.0
+        desired.color.a = 0.9
         markers.markers.append(desired)
 
+        # A small glowing dot at the pen tip: it makes the drawing point
+        # instantly readable, like the spot of a laser.
+        tip = Marker()
+        tip.header.stamp = stamp
+        tip.header.frame_id = 'base_link'
+        tip.ns = 'tip'
+        tip.id = 4
+        tip.type = Marker.SPHERE
+        tip.action = Marker.ADD
+        tip.pose.position.x = float(self.actual[0])
+        tip.pose.position.y = float(self.actual[1])
+        tip.pose.position.z = INK_Z + 0.0025
+        tip.pose.orientation.w = 1.0
+        tip.scale.x = 0.013
+        tip.scale.y = 0.013
+        tip.scale.z = 0.013
+        tip.color.r = 0.15
+        tip.color.g = 0.95
+        tip.color.b = 1.0
+        tip.color.a = 0.95
+        markers.markers.append(tip)
+
+        # Status beacon above the shoulder: cyan while drawing, orange while
+        # holding a finished pose, blue while moving with the pen up.
+        state = self._machine_state()
+        beacon_color = {
+            'DRAWING': (0.10, 0.90, 1.00, 0.95),
+            'APPROACH': (0.30, 0.50, 1.00, 0.85),
+            'HOLD': (1.00, 0.48, 0.10, 0.95),
+            'WAIT': (0.70, 0.70, 0.70, 0.60),
+            'IDLE': (0.50, 0.55, 0.65, 0.55),
+        }.get(state, (0.70, 0.70, 0.70, 0.60))
+        beacon = Marker()
+        beacon.header.stamp = stamp
+        beacon.header.frame_id = 'base_link'
+        beacon.ns = 'status'
+        beacon.id = 5
+        beacon.type = Marker.SPHERE
+        beacon.action = Marker.ADD
+        beacon.pose.position.x = 0.0
+        beacon.pose.position.y = 0.0
+        beacon.pose.position.z = 0.44
+        beacon.pose.orientation.w = 1.0
+        beacon.scale.x = 0.030
+        beacon.scale.y = 0.030
+        beacon.scale.z = 0.030
+        beacon.color.r = beacon_color[0]
+        beacon.color.g = beacon_color[1]
+        beacon.color.b = beacon_color[2]
+        beacon.color.a = beacon_color[3]
+        markers.markers.append(beacon)
+
         self.marker_pub.publish(markers)
+
+    @staticmethod
+    def _line_marker(stamp, namespace, marker_id, points, z, color, width):
+        """Build a LINE_STRIP marker (or a DELETE when there is no line)."""
+        marker = Marker()
+        marker.header.stamp = stamp
+        marker.header.frame_id = 'base_link'
+        marker.ns = namespace
+        marker.id = marker_id
+        marker.type = Marker.LINE_STRIP
+        marker.action = Marker.ADD if len(points) >= 2 else Marker.DELETE
+        marker.pose.orientation.w = 1.0
+        marker.scale.x = width
+        marker.color.r = color[0]
+        marker.color.g = color[1]
+        marker.color.b = color[2]
+        marker.color.a = color[3]
+        for point in points:
+            p = Point()
+            p.x = float(point[0])
+            p.y = float(point[1])
+            p.z = z
+            marker.points.append(p)
+        return marker
 
     @staticmethod
     def _downsample(points, maximum):
@@ -735,7 +861,7 @@ class BadAppleArm(Node):
                             + [float(v) for v in self.path.max(axis=0)])
             if self.path is not None else [0.0, 0.0, 0.0, 0.0],
             'trail': [[float(p[0]), float(p[1])]
-                      for p in self._downsample(self.trail, 160)],
+                      for p in self._downsample(self._drawn_ink(), 160)],
             'path': [[float(p[0]), float(p[1])]
                      for p in self._downsample(self.path, 160)]
             if self.path is not None else [],
@@ -764,7 +890,9 @@ class BadAppleArm(Node):
         self.telemetry_pub.publish(message)
 
     def _on_reset(self, request, response):
-        self.trail = []
+        self.ink_distance = 0.0
+        self.previous_trail = []
+        self.older_trail = []
         self.path = None
         self.cumulative = None
         self.profile = None
@@ -772,6 +900,7 @@ class BadAppleArm(Node):
         self.approaching = False
         self.hold_remaining = 0.0
         self.last_tangent = None
+        self.path_version += 1
         with self._lock:
             self._pending_path = None
         workspace_center = self.origin + self.size / 2.0
@@ -785,6 +914,8 @@ class BadAppleArm(Node):
         self.q = self.q_cmd.copy()
         self.qd = np.zeros(3)
         self.actual = self.arm.forward_kinematics(self.q)
+        self.desired = np.array(
+            [workspace_center[0], workspace_center[1], self.tool_angle])
         self.stroke_time = 0.0
         self.speed = 0.0
         self.lap_time = 0.0

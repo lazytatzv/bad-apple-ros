@@ -2,43 +2,64 @@
 <!--
   Bad Apple!! Draw Bot
 
-  A three degree of freedom planar arm that draws the silhouette of the
-  Bad Apple!! character on a sheet of paper.
+  A three degree of freedom planar (SCARA style) arm that draws the
+  silhouette of the Bad Apple!! character on a sheet of paper.
 
   Scene layout (world frame, Z up):
 
+    floor top        z = 0.000 m
     table top        z = 0.080 m
     board top        z = 0.241 m
-    paper            z = 0.241 .. 0.244 m  (0.40 x 0.32 m)
+    paper            z = 0.241 .. 0.244 m  (0.60 x 0.44 m)
     arm plane        z = 0.320 m  (the links are horizontal)
     pen tip          z = 0.244 m  (it touches the paper)
 
-  The three revolute joints are driven by the controller through the
-  standard "/joint_states" topic:
+  The arm is a SCARA style 3R chain.  Each link frame sits at its proximal
+  joint, so the link geometry extends in +x from the frame origin.  The
+  controller drives the three revolute joints through /joint_states:
 
-    shoulder_joint  base_link     -> shoulder_link   (0.45 m upper arm)
-    elbow_joint     shoulder_link -> upper_arm_link  (0.40 m forearm)
-    tool_joint      upper_arm_link-> forearm_link    (0.10 m pen)
+    shoulder_joint  base_link    -> shoulder_link  (0.45 m upper arm)
+    elbow_joint     shoulder_link-> forearm_link   (0.40 m forearm)
+    tool_joint      forearm_link -> wrist_link     (0.10 m wrist/pen)
+
+  RViz applies one material per link (the material of the first visual),
+  so differently coloured parts of one mechanical link live in small fixed
+  child links.  That keeps the two-tone industrial look intact.
 -->
 <robot name="bad_apple_arm">
 
   <material name="dark_grey">
-    <color rgba="0.22 0.24 0.28 1.0"/>
+    <color rgba="0.13 0.14 0.17 1.0"/>
   </material>
   <material name="orange">
-    <color rgba="0.95 0.45 0.10 1.0"/>
+    <color rgba="0.95 0.38 0.08 1.0"/>
   </material>
   <material name="steel">
-    <color rgba="0.75 0.78 0.82 1.0"/>
+    <color rgba="0.58 0.62 0.70 1.0"/>
+  </material>
+  <material name="steel_dark">
+    <color rgba="0.30 0.34 0.40 1.0"/>
   </material>
   <material name="paper">
     <color rgba="0.96 0.95 0.91 1.0"/>
   </material>
   <material name="pen">
-    <color rgba="0.08 0.08 0.10 1.0"/>
+    <color rgba="0.04 0.04 0.05 1.0"/>
   </material>
   <material name="board">
-    <color rgba="0.35 0.28 0.20 1.0"/>
+    <color rgba="0.24 0.15 0.09 1.0"/>
+  </material>
+  <material name="frame">
+    <color rgba="0.72 0.42 0.16 1.0"/>
+  </material>
+  <material name="table">
+    <color rgba="0.16 0.17 0.20 1.0"/>
+  </material>
+  <material name="floor">
+    <color rgba="0.07 0.08 0.10 1.0"/>
+  </material>
+  <material name="led">
+    <color rgba="0.05 0.95 1.00 1.0"/>
   </material>
 
   <!-- world -> base_link -->
@@ -49,58 +70,131 @@
     <origin xyz="0 0 0" rpy="0 0 0"/>
   </joint>
 
-  <!-- Pedestal of the arm -->
+  <!-- Studio floor -->
+  <link name="floor">
+    <visual>
+      <origin xyz="0 0 -0.02" rpy="0 0 0"/>
+      <geometry>
+        <box size="2.60 2.60 0.040"/>
+      </geometry>
+      <material name="floor"/>
+    </visual>
+  </link>
+  <joint name="floor_mount" type="fixed">
+    <parent link="world"/>
+    <child link="floor"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Pedestal of the arm: sits on the table top at z = 0.080 m. -->
   <link name="base_link">
     <visual>
       <origin xyz="0 0 0.20" rpy="0 0 0"/>
       <geometry>
-        <cylinder radius="0.09" length="0.24"/>
+        <cylinder radius="0.10" length="0.24"/>
       </geometry>
       <material name="dark_grey"/>
     </visual>
     <collision>
       <origin xyz="0 0 0.20" rpy="0 0 0"/>
       <geometry>
-        <cylinder radius="0.09" length="0.24"/>
+        <cylinder radius="0.10" length="0.24"/>
       </geometry>
     </collision>
   </link>
 
-  <!-- Work table -->
+  <!-- Orange base details as fixed children (one material per link). -->
+  <link name="base_flange">
+    <visual>
+      <geometry>
+        <cylinder radius="0.13" length="0.02"/>
+      </geometry>
+      <material name="orange"/>
+    </visual>
+  </link>
+  <joint name="base_flange_mount" type="fixed">
+    <parent link="base_link"/>
+    <child link="base_flange"/>
+    <origin xyz="0 0 0.09" rpy="0 0 0"/>
+  </joint>
+
+  <link name="base_cap">
+    <visual>
+      <geometry>
+        <cylinder radius="0.085" length="0.04"/>
+      </geometry>
+      <material name="orange"/>
+    </visual>
+  </link>
+  <joint name="base_cap_mount" type="fixed">
+    <parent link="base_link"/>
+    <child link="base_cap"/>
+    <origin xyz="0 0 0.30" rpy="0 0 0"/>
+  </joint>
+
+  <link name="base_led">
+    <visual>
+      <geometry>
+        <cylinder radius="0.101" length="0.008"/>
+      </geometry>
+      <material name="led"/>
+    </visual>
+  </link>
+  <joint name="base_led_mount" type="fixed">
+    <parent link="base_link"/>
+    <child link="base_led"/>
+    <origin xyz="0 0 0.16" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Round studio table with a cyan LED rim. -->
   <link name="table">
     <visual>
       <origin xyz="0 0 0.04" rpy="0 0 0"/>
       <geometry>
-        <box size="1.10 0.90 0.08"/>
+        <cylinder radius="0.665" length="0.08"/>
       </geometry>
-      <material name="dark_grey"/>
+      <material name="table"/>
     </visual>
     <collision>
       <origin xyz="0 0 0.04" rpy="0 0 0"/>
       <geometry>
-        <box size="1.10 0.90 0.08"/>
+        <cylinder radius="0.665" length="0.08"/>
       </geometry>
     </collision>
   </link>
   <joint name="table_mount" type="fixed">
     <parent link="base_link"/>
     <child link="table"/>
-    <origin xyz="0.42 0.26 0" rpy="0 0 0"/>
+    <origin xyz="0.45 0.27 0" rpy="0 0 0"/>
   </joint>
 
-  <!-- Drawing board -->
+  <link name="table_rim">
+    <visual>
+      <geometry>
+        <cylinder radius="0.680" length="0.012"/>
+      </geometry>
+      <material name="led"/>
+    </visual>
+  </link>
+  <joint name="table_rim_mount" type="fixed">
+    <parent link="table"/>
+    <child link="table_rim"/>
+    <origin xyz="0 0 0.070" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Drawing board. -->
   <link name="board">
     <visual>
       <origin xyz="0 0 0.0805" rpy="0 0 0"/>
       <geometry>
-        <box size="0.48 0.40 0.161"/>
+        <box size="0.68 0.52 0.161"/>
       </geometry>
       <material name="board"/>
     </visual>
     <collision>
       <origin xyz="0 0 0.0805" rpy="0 0 0"/>
       <geometry>
-        <box size="0.48 0.40 0.161"/>
+        <box size="0.68 0.52 0.161"/>
       </geometry>
     </collision>
   </link>
@@ -110,12 +204,49 @@
     <origin xyz="0 0 0.08" rpy="0 0 0"/>
   </joint>
 
-  <!-- The sheet of paper -->
+  <!-- Light wooden frame around the paper. -->
+  <link name="board_frame">
+    <visual>
+      <origin xyz="0 0.24 0.165" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.68 0.04 0.008"/>
+      </geometry>
+      <material name="frame"/>
+    </visual>
+    <visual>
+      <origin xyz="0 -0.24 0.165" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.68 0.04 0.008"/>
+      </geometry>
+      <material name="frame"/>
+    </visual>
+    <visual>
+      <origin xyz="-0.32 0 0.165" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.04 0.44 0.008"/>
+      </geometry>
+      <material name="frame"/>
+    </visual>
+    <visual>
+      <origin xyz="0.32 0 0.165" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.04 0.44 0.008"/>
+      </geometry>
+      <material name="frame"/>
+    </visual>
+  </link>
+  <joint name="board_frame_mount" type="fixed">
+    <parent link="board"/>
+    <child link="board_frame"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+
+  <!-- The sheet of paper. -->
   <link name="paper">
     <visual>
       <origin xyz="0 0 -0.0015" rpy="0 0 0"/>
       <geometry>
-        <box size="0.40 0.32 0.003"/>
+        <box size="0.60 0.44 0.003"/>
       </geometry>
       <material name="paper"/>
     </visual>
@@ -126,19 +257,26 @@
     <origin xyz="0 0 0.164" rpy="0 0 0"/>
   </joint>
 
-  <!-- Shoulder -->
+  <!-- Shoulder: orange joint housing and a 0.45 m upper arm. -->
   <link name="shoulder_link">
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
-        <cylinder radius="0.055" length="0.10"/>
+        <cylinder radius="0.075" length="0.12"/>
+      </geometry>
+      <material name="orange"/>
+    </visual>
+    <visual>
+      <origin xyz="0.225 0 0" rpy="0 1.5708 0"/>
+      <geometry>
+        <cylinder radius="0.032" length="0.44"/>
       </geometry>
       <material name="orange"/>
     </visual>
     <collision>
-      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <origin xyz="0.225 0 0" rpy="0 1.5708 0"/>
       <geometry>
-        <cylinder radius="0.055" length="0.10"/>
+        <cylinder radius="0.035" length="0.45"/>
       </geometry>
     </collision>
   </link>
@@ -147,63 +285,142 @@
     <child link="shoulder_link"/>
     <origin xyz="0 0 0.32" rpy="0 0 0"/>
     <axis xyz="0 0 1"/>
-    <limit lower="-2.9" upper="2.9" effort="30" velocity="2.5"/>
+    <limit lower="-2.9" upper="2.9" effort="60" velocity="8.0"/>
   </joint>
 
-  <!-- Upper arm (0.45 m) -->
-  <link name="upper_arm_link">
+  <!-- Cable conduit on the upper arm. -->
+  <link name="shoulder_cable">
     <visual>
-      <origin xyz="0.225 0 0" rpy="0 0 0"/>
       <geometry>
-        <box size="0.45 0.07 0.06"/>
+        <cylinder radius="0.006" length="0.40"/>
       </geometry>
-      <material name="orange"/>
+      <material name="pen"/>
+    </visual>
+  </link>
+  <joint name="shoulder_cable_mount" type="fixed">
+    <parent link="shoulder_link"/>
+    <child link="shoulder_cable"/>
+    <origin xyz="0.22 0.028 0.028" rpy="0 1.5708 0"/>
+  </joint>
+
+  <!-- Forearm: 0.40 m steel tube, orange elbow cover, cable and wrist. -->
+  <link name="forearm_link">
+    <visual>
+      <origin xyz="0.20 0 0" rpy="0 1.5708 0"/>
+      <geometry>
+        <cylinder radius="0.026" length="0.39"/>
+      </geometry>
+      <material name="steel"/>
     </visual>
     <collision>
-      <origin xyz="0.225 0 0" rpy="0 0 0"/>
+      <origin xyz="0.20 0 0" rpy="0 1.5708 0"/>
       <geometry>
-        <box size="0.45 0.07 0.06"/>
+        <cylinder radius="0.030" length="0.40"/>
       </geometry>
     </collision>
   </link>
   <joint name="elbow_joint" type="revolute">
     <parent link="shoulder_link"/>
-    <child link="upper_arm_link"/>
+    <child link="forearm_link"/>
     <origin xyz="0.45 0 0" rpy="0 0 0"/>
     <axis xyz="0 0 1"/>
-    <limit lower="-3.0" upper="3.0" effort="20" velocity="2.0"/>
+    <limit lower="-3.0" upper="3.0" effort="40" velocity="8.0"/>
   </joint>
 
-  <!-- Forearm (0.40 m) -->
-  <link name="forearm_link">
+  <link name="elbow_cover">
     <visual>
-      <origin xyz="0.20 0 0" rpy="0 0 0"/>
       <geometry>
-        <box size="0.40 0.055 0.05"/>
+        <cylinder radius="0.062" length="0.11"/>
       </geometry>
-      <material name="steel"/>
+      <material name="orange"/>
+    </visual>
+  </link>
+  <joint name="elbow_cover_mount" type="fixed">
+    <parent link="forearm_link"/>
+    <child link="elbow_cover"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+
+  <link name="forearm_cable">
+    <visual>
+      <geometry>
+        <cylinder radius="0.005" length="0.34"/>
+      </geometry>
+      <material name="pen"/>
+    </visual>
+  </link>
+  <joint name="forearm_cable_mount" type="fixed">
+    <parent link="forearm_link"/>
+    <child link="forearm_cable"/>
+    <origin xyz="0.20 -0.024 0.022" rpy="0 1.5708 0"/>
+  </joint>
+
+  <!-- Wrist: orange joint housing, steel pen bracket, cyan LED. -->
+  <link name="wrist_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.032" length="0.07"/>
+      </geometry>
+      <material name="orange"/>
     </visual>
     <collision>
-      <origin xyz="0.20 0 0" rpy="0 0 0"/>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
-        <box size="0.40 0.055 0.05"/>
+        <cylinder radius="0.032" length="0.07"/>
       </geometry>
     </collision>
   </link>
   <joint name="tool_joint" type="revolute">
-    <parent link="upper_arm_link"/>
-    <child link="forearm_link"/>
+    <parent link="forearm_link"/>
+    <child link="wrist_link"/>
     <origin xyz="0.40 0 0" rpy="0 0 0"/>
     <axis xyz="0 0 1"/>
-    <limit lower="-3.5" upper="3.5" effort="10" velocity="2.5"/>
+    <limit lower="-3.5" upper="3.5" effort="20" velocity="8.0"/>
   </joint>
 
-  <!-- Pen: tool_link sits exactly at the pen tip, the pen points down. -->
+  <link name="pen_bracket">
+    <visual>
+      <origin xyz="0.05 0 -0.048" rpy="0 1.5708 0"/>
+      <geometry>
+        <cylinder radius="0.014" length="0.11"/>
+      </geometry>
+      <material name="steel"/>
+    </visual>
+    <visual>
+      <origin xyz="0.10 0 -0.055" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.018" length="0.040"/>
+      </geometry>
+      <material name="steel"/>
+    </visual>
+  </link>
+  <joint name="pen_bracket_mount" type="fixed">
+    <parent link="wrist_link"/>
+    <child link="pen_bracket"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+
+  <link name="wrist_led">
+    <visual>
+      <geometry>
+        <sphere radius="0.012"/>
+      </geometry>
+      <material name="led"/>
+    </visual>
+  </link>
+  <joint name="wrist_led_mount" type="fixed">
+    <parent link="wrist_link"/>
+    <child link="wrist_led"/>
+    <origin xyz="0.02 0 0.05" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Pen: tool_link sits exactly at the pen tip, the pen points up. -->
   <link name="tool_link">
     <visual>
       <origin xyz="0 0 0.0325" rpy="0 0 0"/>
       <geometry>
-        <cylinder radius="0.008" length="0.065"/>
+        <cylinder radius="0.006" length="0.065"/>
       </geometry>
       <material name="pen"/>
     </visual>
@@ -215,9 +432,23 @@
     </collision>
   </link>
   <joint name="pen_mount" type="fixed">
-    <parent link="forearm_link"/>
+    <parent link="wrist_link"/>
     <child link="tool_link"/>
     <origin xyz="0.10 0 -0.076" rpy="0 0 0"/>
+  </joint>
+
+  <link name="pen_band">
+    <visual>
+      <geometry>
+        <cylinder radius="0.007" length="0.012"/>
+      </geometry>
+      <material name="orange"/>
+    </visual>
+  </link>
+  <joint name="pen_band_mount" type="fixed">
+    <parent link="tool_link"/>
+    <child link="pen_band"/>
+    <origin xyz="0 0 0.055" rpy="0 0 0"/>
   </joint>
 
 </robot>

@@ -126,9 +126,14 @@ docker compose exec ros2-dev bash -lc '
 ```
 
 RViz は**明示指定したときだけ**起動します。`<fixed frame>` は `world` で、
-RobotModel / TF / Grid / MarkerArray（インク）/ Path（参照経路）を表示します。
-Wayland 環境では Xwayland の認証ファイル（`/run/user/$UID/.mutter-Xwaylandauth.*`）
-をコンテナにマウントして渡します。
+RobotModel / TF / MarkerArray（インク・残像・ペン先グロー）/ Path（参照経路）
+を表示します。既定カメラは紙面が画面いっぱいに入るプレゼン用の構図で、
+左ドックも無効化してあります。Wayland 環境では Xwayland の認証ファイル
+（`/run/user/$UID/.mutter-Xwaylandauth.*`）をコンテナにマウントして渡します。
+
+`/dev/dri` が存在する場合は GPU（Intel / AMD の DRM デバイス）を自動で
+コンテナへ渡します。GPU が無い・権限が無い場合は Mesa のソフトウェア描画へ
+フォールバックするので、どちらでも同じコマンドで動きます。
 
 ### 音声つき
 
@@ -182,10 +187,11 @@ Zenoh ルーターは**不要**です。他の ROS 2 システムと混線しな
 
 ```bash
 ros2 launch bad_apple_ros bad_apple.launch.py \
-  max_velocity:=0.35 \      # ペンの最大速度 [m/s]
-  max_acceleration:=1.2 \   # 最大加速度 [m/s^2]
-  workspace_origin:='[0.22, 0.10]' \   # 作業空間の左下 [m]
-  workspace_size:='[0.40, 0.32]' \     # 作業空間の大きさ [m]
+  max_velocity:=1.8 \      # ペンの最大速度 [m/s]
+  max_acceleration:=8.0 \  # 最大加速度 [m/s^2]
+  joint_velocity_limit:=8.0 \          # 最大関節速度 [rad/s]
+  workspace_origin:='[0.15, 0.05]' \   # 作業空間の左下 [m]
+  workspace_size:='[0.60, 0.44]' \     # 作業空間の大きさ [m]
   ascii:=false \            # 従来の ASCII art も表示する場合は true
   rviz:=false \             # RViz 3D ビューを開く
   dashboard:=true \         # 制御ダッシュボードを表示
@@ -214,14 +220,14 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 
 | パラメータ | 既定値 | 説明 |
 | --- | --- | --- |
-| `workspace_origin` | `[0.22, 0.10]` | 作業空間の左下座標 [m] |
-| `workspace_size` | `[0.40, 0.32]` | 作業空間の大きさ [m] |
-| `max_velocity` | `0.35` | ペンの最大速度 [m/s] |
-| `max_acceleration` | `1.2` | 最大加速度 [m/s^2] |
-| `joint_velocity_limit` | `2.0` | 最大関節速度 [rad/s] |
+| `workspace_origin` | `[0.15, 0.05]` | 作業空間の左下座標 [m] |
+| `workspace_size` | `[0.60, 0.44]` | 作業空間の大きさ [m] |
+| `max_velocity` | `1.8` | ペンの最大速度 [m/s] |
+| `max_acceleration` | `8.0` | 最大加速度 [m/s^2] |
+| `joint_velocity_limit` | `8.0` | 最大関節速度 [rad/s] |
 | `publish_rate` | `50.0` | 制御ループの周波数 [Hz] |
 | `path_points` | `240` | 参照経路の再サンプリング点数 |
-| `stroke_hold` | `0.55` | 描き終えた絵を保持する時間 [s] |
+| `stroke_hold` | `0.35` | 描き終えた絵を保持する時間 [s] |
 | `approach_tolerance` | `0.004` | ストローク開始点への位置決め許容誤差 [m] |
 | `orientation_weight` | `0.35` | IK における姿勢誤差の重み |
 | `tool_angle` | `0.0` | ペン（手首）の保持角度 [rad] |
@@ -267,18 +273,18 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 
 `urdf/bad_apple_arm.urdf` にアームとシーン（机・ボード・紙）が定義されています。
 
-| ジョイント | 長さ | 制限 [rad] |
-| --- | --- | --- |
-| `shoulder_joint` | 0.45 m | ±2.9 |
-| `elbow_joint` | 0.40 m | ±3.0 |
-| `tool_joint` | 0.10 m | ±3.5 |
+| ジョイント | 長さ | 制限 [rad] | 速度上限 [rad/s] |
+| --- | --- | --- | --- |
+| `shoulder_joint` | 0.45 m | ±2.9 | 8.0 |
+| `elbow_joint` | 0.40 m | ±3.0 | 8.0 |
+| `tool_joint` | 0.10 m | ±3.5 | 8.0 |
 
 シーンの高さ（`world` フレーム、Z 上）:
 
 ```
-机の天板        z = 0.080 m
+丸テーブル天板  z = 0.080 m  (シアン LED リム付き)
 ボードの天板    z = 0.241 m
-紙              z = 0.241 .. 0.244 m  (0.40 x 0.32 m)
+紙              z = 0.241 .. 0.244 m  (0.60 x 0.44 m)
 アームの平面    z = 0.320 m
 ペンの先端      z = 0.244 m  (紙に接する)
 ```
