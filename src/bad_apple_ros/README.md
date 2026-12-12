@@ -126,7 +126,7 @@ docker compose exec ros2-dev bash -lc '
 ```
 
 RViz は**明示指定したときだけ**起動します。`<fixed frame>` は `world` で、
-RobotModel / TF / MarkerArray（黒インクのシルエット・シアンの参照ハッチ・
+RobotModel / TF / MarkerArray（黒インクの線画・シアンの参照パス・
 残像・ペン先グロー）/ Path を表示します。既定カメラは紙面が画面いっぱいに
 入るプレゼン用の構図で、左ドックも無効化してあります。Wayland 環境では
 Xwayland の認証ファイル（`/run/user/$UID/.mutter-Xwaylandauth.*`）を

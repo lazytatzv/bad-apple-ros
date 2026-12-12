@@ -170,6 +170,7 @@ class BadAppleArm(Node):
         self.pen_up = []
         self.previous_strips = []
         self.older_strips = []
+        self.latest_completed = None
         self.ink_width = 0.007
         self.ik_info = {'iterations': 0, 'residual': 0.0, 'limited': False}
         self.desired = np.zeros(3)
@@ -450,6 +451,7 @@ class BadAppleArm(Node):
 
         old_path = self.path
         old_pen_up = self.pen_up
+        old_cumulative = self.cumulative
         self.path = path
         self.pen_up = [tuple(pair) for pair in (pen_up or [])]
         self.cumulative = cumulative
@@ -461,6 +463,11 @@ class BadAppleArm(Node):
         self.lap_time = 0.0
         self.lap_distance = 0.0
         self.ink_distance = 0.0
+        # Keep the latest completed pose fully visible while the arm travels
+        # pen-up to the next pose, so the paper never blanks out.
+        if old_path is not None and old_cumulative is not None:
+            self.latest_completed = (
+                old_path, old_pen_up, old_cumulative)
         # Keep the two previous poses as fading afterimages.  They make the
         # fast stroke cadence read as a motion trail instead of the drawing
         # blinking on and off.
@@ -705,8 +712,20 @@ class BadAppleArm(Node):
         return strips
 
     def _drawn_ink(self):
-        """The strips of line art drawn so far (pen-up jumps excluded)."""
-        return self._strips_of(self.path, self.pen_up, self.ink_distance)
+        """The strips of line art drawn so far (pen-up jumps excluded).
+
+        While the arm is travelling pen-up to the next pose the previous
+        completed drawing stays fully visible, so the paper never blanks out
+        and the flicker disappears.
+        """
+        path = self.path
+        cumulative = self.cumulative
+        pen_up = self.pen_up
+        s = max(0.0, min(float(self.ink_distance), float(cumulative[-1]))) if cumulative is not None else 0.0
+        if s <= 1e-6 and not self.completed and self.latest_completed is not None:
+            path, pen_up, cumulative = self.latest_completed
+            s = float(cumulative[-1])
+        return self._strips_of(path, pen_up, s)
 
     # -- publishing --------------------------------------------------------
     def _publish_command(self, speed, effort):
@@ -843,36 +862,6 @@ class BadAppleArm(Node):
         tip.color.a = 0.95
         markers.markers.append(tip)
 
-        # Status beacon above the shoulder: cyan while drawing, orange while
-        # holding a finished pose, blue while moving with the pen up.
-        state = self._machine_state()
-        beacon_color = {
-            'DRAWING': (0.10, 0.90, 1.00, 0.95),
-            'APPROACH': (0.30, 0.50, 1.00, 0.85),
-            'HOLD': (1.00, 0.48, 0.10, 0.95),
-            'WAIT': (0.70, 0.70, 0.70, 0.60),
-            'IDLE': (0.50, 0.55, 0.65, 0.55),
-        }.get(state, (0.70, 0.70, 0.70, 0.60))
-        beacon = Marker()
-        beacon.header.stamp = stamp
-        beacon.header.frame_id = 'base_link'
-        beacon.ns = 'status'
-        beacon.id = 5
-        beacon.type = Marker.SPHERE
-        beacon.action = Marker.ADD
-        beacon.pose.position.x = 0.0
-        beacon.pose.position.y = 0.0
-        beacon.pose.position.z = 0.44
-        beacon.pose.orientation.w = 1.0
-        beacon.scale.x = 0.030
-        beacon.scale.y = 0.030
-        beacon.scale.z = 0.030
-        beacon.color.r = beacon_color[0]
-        beacon.color.g = beacon_color[1]
-        beacon.color.b = beacon_color[2]
-        beacon.color.a = beacon_color[3]
-        markers.markers.append(beacon)
-
         self.marker_pub.publish(markers)
 
     @staticmethod
@@ -995,6 +984,7 @@ class BadAppleArm(Node):
         self.pen_up = []
         self.previous_strips = []
         self.older_strips = []
+        self.latest_completed = None
         self.path = None
         self.cumulative = None
         self.profile = None
