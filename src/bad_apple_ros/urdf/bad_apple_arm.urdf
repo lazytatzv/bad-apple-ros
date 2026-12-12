@@ -2,19 +2,19 @@
 <!--
   Bad Apple!! Draw Bot
 
-  A clean industrial-style 3-DOF SCARA arm drawing the Bad Apple!!
-  character on a large sheet of paper.
+  Clean industrial 3-DOF SCARA arm drawing on a large sheet of paper.
+  Link lengths match the kinematics model exactly (0.80 / 0.70 / 0.15 m).
 
   Scene layout (world frame, Z up):
 
-    floor top        z = 0.000 m
+    floor top        z = 0.000 m  (white)
     table top        z = 0.080 m
     board top        z = 0.241 m
     paper            z = 0.241 .. 0.244 m  (1.00 x 0.75 m)
     arm plane        z = 0.320 m
     pen tip          z = 0.244 m
 
-  Kinematic chain:
+  Kinematic chain (world frame):
 
     shoulder_joint  base_link    -> shoulder_link  (0.80 m upper arm)
     elbow_joint     shoulder_link-> forearm_link   (0.70 m forearm)
@@ -22,6 +22,9 @@
 -->
 <robot name="bad_apple_arm">
 
+  <material name="white">
+    <color rgba="0.95 0.95 0.95 1.0"/>
+  </material>
   <material name="dark_grey">
     <color rgba="0.12 0.13 0.16 1.0"/>
   </material>
@@ -35,19 +38,19 @@
     <color rgba="0.32 0.36 0.42 1.0"/>
   </material>
   <material name="paper">
-    <color rgba="0.97 0.96 0.92 1.0"/>
+    <color rgba="0.98 0.98 0.98 1.0"/>
   </material>
   <material name="pen">
     <color rgba="0.04 0.04 0.05 1.0"/>
   </material>
   <material name="board">
-    <color rgba="0.26 0.16 0.10 1.0"/>
+    <color rgba="0.92 0.92 0.92 1.0"/>
   </material>
   <material name="table">
     <color rgba="0.16 0.17 0.20 1.0"/>
   </material>
   <material name="floor">
-    <color rgba="0.07 0.08 0.10 1.0"/>
+    <color rgba="0.97 0.97 0.97 1.0"/>
   </material>
   <material name="led">
     <color rgba="0.05 0.95 1.00 1.0"/>
@@ -61,7 +64,7 @@
     <origin xyz="0 0 0" rpy="0 0 0"/>
   </joint>
 
-  <!-- Floor -->
+  <!-- White floor -->
   <link name="floor">
     <visual>
       <origin xyz="0 0 -0.02" rpy="0 0 0"/>
@@ -94,17 +97,17 @@
     </collision>
   </link>
 
-  <!-- Shoulder motor housing. -->
+  <!-- Shoulder motor housing at z = 0.32 m (arm plane). -->
   <link name="shoulder_motor">
     <visual>
-      <origin xyz="0 0 0.25" rpy="0 0 0"/>
+      <origin xyz="0 0 0.32" rpy="0 0 0"/>
       <geometry>
         <cylinder radius="0.130" length="0.14"/>
       </geometry>
       <material name="orange"/>
     </visual>
     <visual>
-      <origin xyz="0 0 0.32" rpy="0 0 0"/>
+      <origin xyz="0 0 0.39" rpy="0 0 0"/>
       <geometry>
         <cylinder radius="0.100" length="0.010"/>
       </geometry>
@@ -114,20 +117,20 @@
   <joint name="shoulder_motor_mount" type="fixed">
     <parent link="base_link"/>
     <child link="shoulder_motor"/>
-    <origin xyz="0 0 0.25" rpy="0 0 0"/>
+    <origin xyz="0 0 0.32" rpy="0 0 0"/>
   </joint>
 
-  <!-- Upper arm: 0.80 m steel tube. -->
+  <!-- Upper arm: 0.80 m steel tube along +x from the shoulder joint. -->
   <link name="shoulder_link">
     <visual>
-      <origin xyz="0.40 0 0" rpy="0 1.5708 0"/>
+      <origin xyz="0 0 0" rpy="0 1.5708 0"/>
       <geometry>
-        <cylinder radius="0.034" length="0.79"/>
+        <cylinder radius="0.034" length="0.80"/>
       </geometry>
       <material name="steel"/>
     </visual>
     <collision>
-      <origin xyz="0.40 0 0" rpy="0 1.5708 0"/>
+      <origin xyz="0 0 0" rpy="0 1.5708 0"/>
       <geometry>
         <cylinder radius="0.038" length="0.80"/>
       </geometry>
@@ -136,7 +139,7 @@
   <joint name="shoulder_joint" type="revolute">
     <parent link="shoulder_motor"/>
     <child link="shoulder_link"/>
-    <origin xyz="0 0 0.32" rpy="0 0 0"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
     <axis xyz="0 0 1"/>
     <limit lower="-2.9" upper="2.9" effort="80" velocity="16.0"/>
   </joint>
@@ -164,17 +167,17 @@
     <origin xyz="0.80 0 0" rpy="0 0 0"/>
   </joint>
 
-  <!-- Forearm: 0.70 m steel tube. -->
+  <!-- Forearm: 0.70 m steel tube along +x from the elbow joint. -->
   <link name="forearm_link">
     <visual>
-      <origin xyz="0.35 0 0" rpy="0 1.5708 0"/>
+      <origin xyz="0 0 0" rpy="0 1.5708 0"/>
       <geometry>
-        <cylinder radius="0.028" length="0.69"/>
+        <cylinder radius="0.028" length="0.70"/>
       </geometry>
       <material name="steel"/>
     </visual>
     <collision>
-      <origin xyz="0.35 0 0" rpy="0 1.5708 0"/>
+      <origin xyz="0 0 0" rpy="0 1.5708 0"/>
       <geometry>
         <cylinder radius="0.032" length="0.70"/>
       </geometry>
@@ -211,7 +214,7 @@
     <origin xyz="0.70 0 0" rpy="0 0 0"/>
   </joint>
 
-  <!-- Wrist link holding the pen vertically. -->
+  <!-- Wrist link holding the pen vertically (0.15 m along +x). -->
   <link name="wrist_link">
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -235,7 +238,7 @@
     <limit lower="-3.5" upper="3.5" effort="30" velocity="16.0"/>
   </joint>
 
-  <!-- Pen: tool_link tip touches the paper at z = 0.244 m. -->
+  <!-- Pen: tip at z = 0.244 m, touching the paper. -->
   <link name="tool_link">
     <visual>
       <origin xyz="0.15 0 -0.076" rpy="0 0 0"/>
@@ -293,7 +296,7 @@
     <origin xyz="0 0 0.070" rpy="0 0 0"/>
   </joint>
 
-  <!-- Drawing board (no frame around the paper). -->
+  <!-- Drawing board: plain white plate, no wooden frame. -->
   <link name="board">
     <visual>
       <origin xyz="0 0 0.0805" rpy="0 0 0"/>
