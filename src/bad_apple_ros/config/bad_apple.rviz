@@ -54,7 +54,7 @@ Visualization Manager:
         {}
     - Class: rviz_default_plugins/Path
       Name: Planned Path
-      Enabled: true
+      Enabled: false
       Topic:
         Value: /bad_apple/arm/path
         Depth: 5

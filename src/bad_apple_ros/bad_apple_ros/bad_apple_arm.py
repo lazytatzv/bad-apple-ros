@@ -689,19 +689,16 @@ class BadAppleArm(Node):
         if s <= 1e-6 and not arm.completed and arm.latest_completed is not None:
             path, pen_up, cumulative = arm.latest_completed
             s = float(cumulative[-1])
-        return self._strips_of(path, pen_up, s)
+        strips = self._strips_of(path, pen_up, s)
+        if arm.mirrored:
+            # The second robot has a 180-degree base mount.  Its ink must use
+            # the same world-frame reflection as its physical pen tip.
+            return [2.0 * CANVAS_CENTER - strip for strip in strips]
+        return strips
 
     # -- publishing --------------------------------------------------------
     def _publish_command(self, arm, speed, effort):
         stamp = self.get_clock().now().to_msg()
-        joints = JointState()
-        joints.header.stamp = stamp
-        joints.name = list(arm.joint_names)
-        joints.position = [float(v) for v in arm.q_cmd]
-        joints.velocity = [float(v) for v in arm.qd]
-        self.joint_pub.publish(joints)
-        self.joint_state_pub.publish(joints)
-
         pose = PoseStamped()
         pose.header.stamp = stamp
         pose.header.frame_id = 'base_link'
@@ -717,6 +714,17 @@ class BadAppleArm(Node):
         now = self.get_clock().now()
         stamp = now.to_msg()
         now_s = now.nanoseconds * 1e-9
+
+        # Publish one coherent six-joint sample.  Separate three-joint messages
+        # make robot_state_publisher render the two arms at different times.
+        joints = JointState()
+        joints.header.stamp = stamp
+        for arm in self.arms:
+            joints.name.extend(arm.joint_names)
+            joints.position.extend(float(v) for v in arm.q_cmd)
+            joints.velocity.extend(float(v) for v in arm.qd)
+        self.joint_pub.publish(joints)
+        self.joint_state_pub.publish(joints)
 
         if (self.path_version != self._published_path_version
                 or now_s - self._last_path_time >= PATH_KEEPALIVE):

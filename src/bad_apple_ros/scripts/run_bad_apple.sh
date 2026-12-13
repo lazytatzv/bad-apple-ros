@@ -178,7 +178,7 @@ fi
 docker compose "${COMPOSE_ARGS[@]}" run --rm --no-deps -T ros2-dev bash -lc '
   source /opt/ros/lyrical/setup.bash
   cd /workspace/ros2_ws
-  colcon build --packages-select bad_apple_ros
+  colcon build --packages-select bad_apple_ros ur_description
 '
 
 # Pre-flight cleanup:

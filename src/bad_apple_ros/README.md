@@ -2,8 +2,8 @@
 # Bad Apple!! ROS 2 — Draw Bot
 #
 # Publishes the Bad Apple!! music video as `sensor_msgs/Image` messages and
-# lets a three degree of freedom robot arm draw the character on a sheet of
-# paper (URDF, TF, path planning, inverse kinematics, state estimation).
+# lets two mirrored three-DOF arms with genuine UR10e meshes draw the
+# character on paper (URDF, TF, path planning, IK, state estimation).
 #
 #   ros2 launch bad_apple_ros bad_apple.launch.py
 #
@@ -14,8 +14,8 @@
 # Bad Apple!! ROS 2 — Draw Bot
 
 `Bad Apple!!` を **ROS 2 ロボット制御**として流すパッケージ。
-動画を `sensor_msgs/Image` に publish し、3 自由度のアームが紙に
-キャラクターの輪郭を描きます。
+動画を `sensor_msgs/Image` に publish し、UR10e の実メッシュを使う
+2 本の 3 自由度アームが鏡面対称にキャラクターの輪郭を描きます。
 
 ASCII art はオプション（`ascii:=true`）として残していますが、既定の
 表示はロボット制御のダッシュボードです。
@@ -271,7 +271,10 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 
 ## ロボット
 
-`urdf/bad_apple_arm.urdf` にアームとシーン（机・ボード・紙）が定義されています。
+`urdf/ur10e.urdf` に 2 本のアームとシーン（白い床・紙）が定義されています。
+実ロボットと同じ Universal Robots UR10e のメッシュを `ur_description`
+（BSD-3-Clause）から読み込み、描画機構のリンク長に合わせて長軸のみを
+スケーリングしています。ボードやキャンバスの枠はありません。
 
 | ジョイント | 長さ | 制限 [rad] | 速度上限 [rad/s] |
 | --- | --- | --- | --- |
@@ -282,12 +285,15 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 シーンの高さ（`world` フレーム、Z 上）:
 
 ```
-丸テーブル天板  z = 0.080 m  (シアン LED リム付き)
-ボードの天板    z = 0.241 m
-紙              z = 0.241 .. 0.244 m  (1.00 x 0.75 m)
+白い床の上面    z = 0.000 m
+紙              z = 0.241 .. 0.244 m  (1.00 x 0.75 m、枠なし)
 アームの平面    z = 0.320 m
 ペンの先端      z = 0.244 m  (紙に接する)
 ```
+
+アーム 1 の肩は `(0, 0, 0.32)`、アーム 2 の肩は
+`(1.60, 0.99, 0.32)` で yaw = π です。アーム 2 のペン先とインクの
+両方をキャンバス中心 `(0.80, 0.495)` で点対称に写像します。
 
 `tool_link` はペン先そのものなので、`ros2 run tf2_ros tf2_echo base_link tool_link`
 で Z = 0.244 m を確認できます。
@@ -299,11 +305,11 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
    拡大・縮小は行わないので、人物の位置と大きさが安定します。小さい人物や
    端のフレームは品質ゲートで捨てます。背景の極性はフレーム境界に接する側
    として自動判定します。
-2. **軌跡生成** — 外郭を 6〜20 mm ピッチの水平ハッチで塗り潰し、行端を
-   交互につないで 1 本の連続パスにします。台形速度則（速度 `max_velocity`、
-   加速度 `max_acceleration`）で時間軸に乗せ、`stroke_hold` 秒だけ完成した
-   シルエットを保持してから次のポーズへペンを上げて移動します。インクは
-   実測ツール位置ではなく参照パスから描くため、高速でも輪郭が崩れません。
+2. **軌跡生成** — 外郭・内郭を 3.0 mm 間隔でリサンプルし、複数ループ間は
+   ペンを上げて移動します。台形速度則（速度 `max_velocity`、加速度
+   `max_acceleration`）で時間軸に乗せ、`stroke_hold` 秒だけ完成した輪郭を
+   保持してから次のポーズへ移動します。インクは実測ツール位置ではなく
+   参照パスから描くため、高速でも輪郭が崩れません。
 3. **逆運動学** — 2 リンク鎖の閉形式解（解析解）を初期値とし、
    DLS（Levenberg-Marquardt）で反復。関節制限、肘の枝固定、ペン角度の
    保持を適用。位置タスクのみのフォールバックも持ちます。

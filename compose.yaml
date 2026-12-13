@@ -6,7 +6,8 @@
 #   .
 #   ├── Dockerfile          # ROS 2 "lyrical" based image
 #   ├── compose.yaml        # this file
-#   └── src/bad_apple_ros/  # the ROS 2 package
+#   ├── src/bad_apple_ros/  # the demo ROS 2 package
+#   └── src/ur_description/ # vendored UR10e visual meshes (BSD-3-Clause)
 #
 # The repository itself is mounted at /workspace/ros2_ws inside the
 # container, so `colcon build` writes build/ install/ log/ next to the
