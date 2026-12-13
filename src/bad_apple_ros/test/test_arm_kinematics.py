@@ -10,6 +10,8 @@ from bad_apple_ros.arm_kinematics import (
     ConstantVelocityFilter,
     PlanarArm,
     TrapezoidalProfile,
+    image_to_world,
+    mask_to_rectangles,
     resample_polyline,
     wrap_to_pi,
 )
@@ -196,6 +198,106 @@ def test_resample_polyline_degenerate():
     """A polyline with a single point is returned unchanged."""
     points = np.array([[1.0, 2.0]])
     assert resample_polyline(points, 4).shape == (1, 2)
+
+
+# ---------------------------------------------------------------------------
+# Image -> paper mapping
+# ---------------------------------------------------------------------------
+
+
+def test_image_to_world_centres_and_flips_y():
+    """The image centre maps to the paper centre; image-down becomes world-up."""
+    points = np.array([
+        [239.5, 179.5],   # centre pixel
+        [239.5, 0.0],     # top row
+        [239.5, 359.0],   # bottom row
+    ])
+    mapped, scale = image_to_world(
+        points, 480, 360, [0.30, 0.12], [1.00, 0.75])
+    assert scale == pytest.approx(0.001875)
+    assert mapped[0, 0] == pytest.approx(0.80)
+    assert mapped[0, 1] == pytest.approx(0.495)
+    # The top of the video must be the far (+Y) edge of the paper in RViz.
+    assert mapped[1, 1] > mapped[0, 1] > mapped[2, 1]
+    assert mapped[1, 1] == pytest.approx(0.8315625)
+    assert mapped[2, 1] == pytest.approx(0.1584375)
+
+
+def test_image_to_world_keeps_uniform_scale():
+    """A 4:3 image keeps its aspect ratio on a 4:3 paper."""
+    points = np.array([[0.0, 0.0], [480.0, 0.0], [0.0, 360.0]])
+    mapped, _ = image_to_world(
+        points, 480, 360, [0.30, 0.12], [1.00, 0.75])
+    width = mapped[1, 0] - mapped[0, 0]
+    height = mapped[0, 1] - mapped[2, 1]
+    assert width / height == pytest.approx(4.0 / 3.0, rel=1e-9)
+    # X must not be mirrored: the right side of the image stays right.
+    assert mapped[1, 0] > mapped[0, 0]
+
+
+def test_image_to_world_maps_pixel_edges():
+    """Pixel-edge coordinates map to the paper border, not the first centre."""
+    edges = np.array([[0.0, 0.0], [480.0, 0.0], [0.0, 360.0]])
+    mapped, _ = image_to_world(
+        edges, 480, 360, [0.30, 0.12], [1.00, 0.75], pixel_centers=False)
+    assert mapped[0] == pytest.approx([0.35, 0.8325])
+    assert mapped[1] == pytest.approx([1.25, 0.8325])
+    assert mapped[2] == pytest.approx([0.35, 0.1575])
+
+
+def test_default_layout_stays_within_arm_reach():
+    """The enlarged 1.60 x 1.20 m sheet stays solvable for both arm bases.
+
+    Arm 1 sits at (-0.14, -0.10); arm 2 is its point reflection about the
+    canvas centre (0.78, 0.60), so checking the left half covers both.
+    """
+    arm = PlanarArm()
+    xs = np.linspace(0.0, 240.0, 13)
+    ys = np.linspace(0.0, 360.0, 13)
+    pixels = np.array([[x, y] for x in xs for y in ys])
+    mapped, scale = image_to_world(
+        pixels, 480, 360, [-0.02, 0.0], [1.60, 1.20], margin=0.94,
+        pixel_centers=False)
+    # Everything must stay on the sheet.
+    assert mapped[:, 0].min() > -0.02
+    assert mapped[:, 0].max() < 1.58
+    assert mapped[:, 1].min() > 0.0
+    assert mapped[:, 1].max() < 1.20
+    assert scale > 0.003  # artwork visibly larger than the 1.30 m layout
+    base = np.array([-0.14, -0.10])
+    q = np.array([0.35, 1.45, -1.80])
+    worst = 0.0
+    for point in mapped:
+        local = np.array([point[0] - base[0], point[1] - base[1], 0.0])
+        q, info = arm.inverse_kinematics(
+            q, local, orientation_weight=0.35, max_iter=50)
+        residual = np.linalg.norm(arm.forward_kinematics(q)[:2] - local[:2])
+        worst = max(worst, residual)
+    assert worst < 0.05  # under 5 cm of unreachable deflection
+
+
+def test_mask_to_rectangles_rebuilds_the_mask():
+    """Merged rectangles reproduce the mask exactly."""
+    mask = np.zeros((6, 8), dtype=bool)
+    mask[1:5, 1:4] = True
+    mask[2:3, 5:7] = True
+    mask[4, 6] = True
+    rectangles = mask_to_rectangles(mask)
+    rebuilt = np.zeros_like(mask)
+    for x0, y0, x1, y1 in rectangles:
+        rebuilt[y0:y1, x0:x1] = True
+    assert np.array_equal(rebuilt, mask)
+    # A solid block is one rectangle, not one rectangle per row.
+    block = np.zeros((5, 5), dtype=bool)
+    block[1:4, 1:4] = True
+    assert np.array_equal(
+        mask_to_rectangles(block), np.array([[1, 1, 4, 4]], dtype=np.int32))
+
+
+def test_mask_to_rectangles_empty():
+    """An empty mask yields an empty rectangle list."""
+    rectangles = mask_to_rectangles(np.zeros((3, 4), dtype=bool))
+    assert rectangles.shape == (0, 4)
 
 
 # ---------------------------------------------------------------------------

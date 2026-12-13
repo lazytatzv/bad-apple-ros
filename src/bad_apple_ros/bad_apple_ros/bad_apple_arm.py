@@ -1,10 +1,11 @@
 """Bad Apple!! drawing arm.
 
-A complete robot control pipeline that lets a ROS 2 robot arm draw the Bad
-Apple!! character.  Two identical arms draw the same silhouette mirrored
-across the canvas centre, so the character appears twice in symmetry.
+A complete robot control pipeline that lets two ROS 2 robot arms cooperate
+to draw one Bad Apple!! character.  The silhouette is split at the canvas
+centre: arm 1 draws the left half and arm 2 draws the right half.  There is
+only one image, never a mirrored duplicate.
 
-Pipeline (one shared video -> one shared silhouette -> both arms):
+Pipeline (one shared video -> one shared silhouette -> two path workers):
 
 1. **Perception** - the video frame is thresholded, the character silhouette
    is extracted and resampled into a smooth reference path in the workspace.
@@ -16,9 +17,9 @@ Pipeline (one shared video -> one shared silhouette -> both arms):
    the joint configuration for each arm.
 5. **Rate limiting** - joint commands are limited to actuator velocity.
 
-Both arms use the same joint angles: arm 1 draws the silhouette at its
-workspace position, arm 2 (mounted on the opposite side, rotated 180 deg)
-draws the mirror image.  The result is a symmetric Bad Apple!! animation.
+Each arm follows its own geometric path and trapezoidal time law.  The
+contours are cut and joined with pen-up moves at the centre line, so the two
+halves meet without overlapping and both actuators do useful work.
 
 Everything is published with standard ROS 2 messages (TF, JointState,
 MarkerArray, Path) so it can be inspected in RViz.
@@ -36,7 +37,7 @@ from nav_msgs.msg import Path
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image, JointState
-from std_msgs.msg import String
+from std_msgs.msg import ColorRGBA, String
 from std_srvs.srv import Trigger
 from visualization_msgs.msg import Marker, MarkerArray
 
@@ -45,6 +46,8 @@ from .arm_kinematics import (
     ConstantVelocityFilter,
     PlanarArm,
     TrapezoidalProfile,
+    image_to_world,
+    mask_to_rectangles,
     resample_polyline,
 )
 
@@ -58,16 +61,38 @@ ARM_Z = 0.320
 
 # Overlay heights: keep every overlay above the paper.
 PATH_Z = PAPER_Z + 0.0005
-INK_Z = PAPER_Z + 0.0022
-INK_Z_2 = PAPER_Z + 0.0032  # arm 2 slightly higher so the two inks don't fight
+# The thin live guide is the current video frame drawn directly under the
+# thick robot ink.  It updates at the image rate (30 Hz) and carries the
+# smooth animation even while the physical arms are still tracing a pose.
+GUIDE_Z = PAPER_Z + 0.0012
+GUIDE_WIDTH = 0.0022
+GUIDE_COLOR = (0.20, 0.28, 0.38, 0.58)
+MAX_GUIDE_STRIPS = 16
+# The silhouette is filled like a shadow puppet: a warm, translucent colour
+# below the thin guide and the black robot ink.  The fill and guide sit on an
+# opaque paper-surface marker, because the RobotModel's translucent paper
+# link would otherwise be blended over them and wash the colours out.
+FILL_Z = PAPER_Z + 0.0008
+# Opaque vermilion.  The paper marker below it is opaque as well, so the
+# silhouette reads as a solid shadow-puppet body instead of a pale wash.
+FILL_COLOR = (0.90, 0.045, 0.020, 1.0)
+INK_Z = PAPER_Z + 0.0026
+INK_Z_2 = PAPER_Z + 0.0036  # arm 2 slightly higher so the two inks don't fight
 
 # Heavy visualization messages are published at display rate; the path only
 # changes once per stroke.
 MARKER_RATE = 30.0
 PATH_KEEPALIVE = 1.0
 
-# Mirror centre of the canvas: arm 2 draws 2 * CENTER - P (point reflection).
-CANVAS_CENTER = np.array([0.80, 0.495])
+# Work-sharing centre line.  Arm 1 draws x <= centre, arm 2 draws x > centre.
+# Arm 2's physical base is rotated by 180 degrees, so its local coordinates are
+# related to world coordinates by a point reflection about this centre.
+CANVAS_CENTER = np.array([0.78, 0.60])
+# The image is scaled to 94 % of the paper.  At 1.60 x 1.20 m the artwork is
+# about 23 % wider and taller than the original 1.30 x 0.975 m sheet while the
+# arm bases stay outside the sheet (no pedestal intrudes into the drawing).
+IMAGE_MARGIN = 0.94
+MAX_INK_STRIPS = 32
 
 # The pose is drawn as line art: every closed contour of the character
 # (outline plus inner details such as the eyes) is traced with the fixed
@@ -142,13 +167,13 @@ class BadAppleArm(Node):
     def __init__(self):
         super().__init__('bad_apple_arm')
 
-        self.declare_parameter('workspace_origin', [0.30, 0.12])
-        self.declare_parameter('workspace_size', [1.00, 0.75])
-        self.declare_parameter('max_velocity', 3.0)
-        self.declare_parameter('max_acceleration', 10.0)
+        self.declare_parameter('workspace_origin', [-0.02, 0.0])
+        self.declare_parameter('workspace_size', [1.60, 1.20])
+        self.declare_parameter('max_velocity', 6.0)
+        self.declare_parameter('max_acceleration', 30.0)
         self.declare_parameter('joint_velocity_limit', 16.0)
         self.declare_parameter('publish_rate', 50.0)
-        self.declare_parameter('stroke_hold', 0.35)
+        self.declare_parameter('stroke_hold', 0.12)
         self.declare_parameter('approach_tolerance', 0.004)
         self.declare_parameter('orientation_weight', 0.35)
         self.declare_parameter('tool_angle', 0.0)
@@ -184,8 +209,8 @@ class BadAppleArm(Node):
         self.publish_rate = max(1.0, float(
             self.get_parameter('publish_rate').value))
 
-        # One or two arms.  Arm 2 is the mirror image (rotated 180 deg on the
-        # opposite side of the canvas) and draws the same silhouette.
+        # One or two arms.  Arm 2 is mounted on the opposite side of the
+        # canvas (rotated 180 deg) and draws the right half of the image.
         self.arms = [
             Arm('arm1', JOINT_NAMES_1, mirrored=False),
         ]
@@ -217,6 +242,8 @@ class BadAppleArm(Node):
         self._lock = threading.Lock()
         self._pending_path = None
         self._pending_tracker = None
+        self._latest_guide = []
+        self._latest_fill = None
 
         # Motion state (shared: one path, both arms follow the same timing).
         self.path = None
@@ -306,11 +333,20 @@ class BadAppleArm(Node):
                 ys.mean() / float(msg.height),
             ])
 
+        # The guide is the complete current silhouette, not just the part the
+        # arms have reached.  It is published at the image rate and gives the
+        # animation its 30 fps smoothness; the thick ink is the robot layer.
+        guide = self._strips_of(path, pen_up)
+        fill = self._fill_marker(
+            mask_to_rectangles(mask), msg.width, msg.height)
+
         with self._lock:
             self._pending_path = path
             self._pending_tracker = tracker_point
             # pen_up is shared between arms (same geometry).
             self._pending_pen_up = pen_up
+            self._latest_guide = guide
+            self._latest_fill = fill
 
     def _character_mask(self, gray):
         dark = (gray < 128).astype(np.uint8)
@@ -347,22 +383,19 @@ class BadAppleArm(Node):
                 and xs.max() >= width - 3 and ys.max() >= height - 3)
 
     def _silhouette_path(self, contours, width, height, tool):
-        scale = min(self.size[0] / float(width),
-                    self.size[1] / float(height)) * 0.90
-        offset = self.origin + (
-            self.size - np.array([width, height], dtype=float) * scale
-        ) / 2.0
-
         loops = []
         for contour in contours:
             pixels = contour.reshape(-1, 2).astype(float)
             if len(pixels) < 8:
                 continue
+            # Remove pixel-level staircase noise before mapping; the source
+            # coordinates themselves stay in the original fixed scale.
             kernel = np.ones(3) / 3.0
             for axis in range(2):
                 padded = np.pad(pixels[:, axis], 1, mode='edge')
                 pixels[:, axis] = np.convolve(padded, kernel, mode='valid')
-            loop = offset + pixels * scale
+            loop, _ = image_to_world(
+                pixels, width, height, self.origin, self.size)
             loop = np.vstack([loop, loop[:1]])
             perimeter = float(np.linalg.norm(
                 np.diff(loop, axis=0), axis=1).sum())
@@ -466,9 +499,6 @@ class BadAppleArm(Node):
         self.path = path
         self.pen_up = [tuple(pair) for pair in (pen_up or [])]
         self.cumulative = cumulative
-        self.profile = TrapezoidalProfile(
-            total, self.max_velocity, self.max_acceleration,
-            initial_velocity=0.0)
         self.stroke_time = 0.0
         self.speed = 0.0
         self.lap_time = 0.0
@@ -478,17 +508,19 @@ class BadAppleArm(Node):
         self.hold_remaining = 0.0
         self.lap_count += 1
         self.path_version += 1
-        distance = float(np.linalg.norm(
-            self.arms[0].actual[0:2] - path[0]))
-        self.approaching = distance > self.approach_tolerance
         self.approach_time = 0.0
 
-        # Both arms follow the same shared path (arm 2 mirrors via its mount).
-        for arm in self.arms:
-            arm.path = path
-            arm.pen_up = self.pen_up
-            arm.cumulative = cumulative
-            arm.profile = self.profile
+        # Cut every pen-down contour at the share line and give each arm its
+        # own ordered compound path.  Arm 2's local frame is point-reflected
+        # by its 180-degree base mount.
+        split_paths = self._cooperative_paths(path, self.pen_up)
+        shared_profile = TrapezoidalProfile(
+            total, self.max_velocity, self.max_acceleration,
+            initial_velocity=0.0)
+        profiles = []
+        for arm, (arm_path, arm_pen_up) in zip(self.arms, split_paths):
+            arm.path = arm_path
+            arm.pen_up = [tuple(pair) for pair in arm_pen_up]
             arm.stroke_time = 0.0
             arm.speed = 0.0
             arm.lap_time = 0.0
@@ -496,28 +528,58 @@ class BadAppleArm(Node):
             arm.ink_distance = 0.0
             arm.completed = False
             arm.hold_remaining = 0.0
-            arm.approaching = distance > self.approach_tolerance
             arm.approach_time = 0.0
+            if arm_path is None or len(arm_path) < 2:
+                arm.cumulative = None
+                arm.profile = TrapezoidalProfile(
+                    0.0, self.max_velocity, self.max_acceleration)
+                arm.approaching = False
+                arm.completed = True
+                arm.desired = np.array(
+                    [arm.actual[0], arm.actual[1], self.tool_angle])
+                continue
+            arm.cumulative = np.concatenate(
+                [[0.0], np.cumsum(np.linalg.norm(
+                    np.diff(arm_path, axis=0), axis=1))])
+            arm.profile = TrapezoidalProfile(
+                float(arm.cumulative[-1]), self.max_velocity,
+                self.max_acceleration, initial_velocity=0.0)
+            profiles.append(arm.profile)
+            arm.approaching = bool(
+                np.linalg.norm(arm.actual[0:2] - arm_path[0])
+                > self.approach_tolerance)
             arm.desired = np.array(
-                [path[0][0], path[0][1], self.tool_angle])
+                [arm_path[0][0], arm_path[0][1], self.tool_angle])
+        self.profile = max(
+            profiles, key=lambda item: item.total_time,
+            default=shared_profile)
+        self.approaching = any(arm.approaching for arm in self.arms)
 
     def _approach(self, dt):
-        start = self.path[0]
+        self.approach_time += dt
         for arm in self.arms:
+            if arm.path is None:
+                arm.qd = np.zeros(3)
+                continue
+            start = arm.path[0]
             arm.desired = np.array(
                 [start[0], start[1], self.tool_angle])
             q_des, info = self._solve_ik(arm, arm.desired.copy())
             arm.ik_info = info
             self._apply_joint_command(arm, q_des, dt)
-        self.approach_time += dt
-        error = float(np.linalg.norm(
-            self.arms[0].actual[0:2] - start))
-        if error <= self.approach_tolerance or self.approach_time > 1.5:
-            self.approaching = False
+            error = float(np.linalg.norm(arm.actual[0:2] - start))
+            if (error <= self.approach_tolerance
+                    or self.approach_time > 1.5):
+                arm.approaching = False
+                if error <= self.approach_tolerance:
+                    arm.qd = np.zeros(3)
+        self.approaching = any(arm.approaching for arm in self.arms)
+        if not self.approaching:
             self.stroke_time = 0.0
             self.lap_time = 0.0
             self.lap_distance = 0.0
         self.speed = 0.0
+        self.desired = self.arms[0].desired.copy()
         for arm in self.arms:
             self._publish_command(arm, 0.0, 0.0)
 
@@ -533,31 +595,44 @@ class BadAppleArm(Node):
         arm.actual = arm.kin.forward_kinematics(arm.q)
 
     def _follow_path(self, dt):
-        s = self.profile.distance(self.stroke_time)
-        total = float(self.cumulative[-1])
-        if s > total:
-            s = total
-        point = self._interpolate(s)
-        tangent = self._tangent(s)
-        if point is None:
-            for arm in self.arms:
+        max_speed = 0.0
+        for arm in self.arms:
+            if (arm.path is None or arm.cumulative is None
+                    or arm.profile is None):
+                arm.qd = np.zeros(3)
                 self._publish_command(arm, 0.0, 0.0)
-            return
+                continue
 
-        self.speed = self.profile.velocity(self.stroke_time)
-        self.last_tangent = tangent
-        self.desired = np.array(
-            [point[0], point[1], self.tool_angle])
+            total = float(arm.cumulative[-1])
+            s = min(float(arm.profile.distance(self.stroke_time)), total)
+            arm.ink_distance = s
+            arm.completed = self.stroke_time >= arm.profile.total_time
+            arm.speed = (0.0 if arm.completed else
+                         float(arm.profile.velocity(self.stroke_time)))
+            max_speed = max(max_speed, arm.speed)
 
-        for arm in self.arms:
-            target = self.desired.copy()
-            q_des, info = self._solve_ik(arm, target)
-            arm.ik_info = info
-            self._apply_joint_command(arm, q_des, dt)
+            point = self._interpolate(s, arm)
+            if point is not None:
+                arm.desired = np.array(
+                    [point[0], point[1], self.tool_angle])
+                q_des, info = self._solve_ik(arm, arm.desired.copy())
+                arm.ik_info = info
+                self._apply_joint_command(arm, q_des, dt)
+            else:
+                arm.qd = np.zeros(3)
+            self._publish_command(
+                arm, arm.speed, float(np.mean(arm.qd)))
 
-        self.ink_distance = s
-        for arm in self.arms:
-            self._publish_command(arm, self.speed, float(np.mean(arm.qd)))
+        self.speed = max_speed
+        self.desired = self.arms[0].desired.copy()
+        arm0 = self.arms[0]
+        if arm0.cumulative is not None:
+            tangent_s = min(
+                float(arm0.profile.distance(self.stroke_time)),
+                float(arm0.cumulative[-1]))
+            self.last_tangent = self._tangent(tangent_s, arm0)
+        self.ink_distance = max(
+            arm.ink_distance for arm in self.arms)
 
     def _joint_limits(self, arm):
         lower, upper = (JOINT_LIMITS[0].copy(), JOINT_LIMITS[1].copy())
@@ -608,25 +683,29 @@ class BadAppleArm(Node):
         self.ik_info = best_info or self.ik_info
         return best_q, self.ik_info
 
-    def _interpolate(self, s):
-        if self.path is None or self.cumulative is None:
+    def _interpolate(self, s, arm=None):
+        path = self.path if arm is None else arm.path
+        cumulative = self.cumulative if arm is None else arm.cumulative
+        if path is None or cumulative is None:
             return None
-        s = max(0.0, min(float(self.cumulative[-1]), float(s)))
-        index = int(np.searchsorted(self.cumulative, s))
-        index = min(max(index, 1), len(self.cumulative) - 1)
-        s0 = self.cumulative[index - 1]
-        s1 = self.cumulative[index]
+        s = max(0.0, min(float(cumulative[-1]), float(s)))
+        index = int(np.searchsorted(cumulative, s))
+        index = min(max(index, 1), len(cumulative) - 1)
+        s0 = cumulative[index - 1]
+        s1 = cumulative[index]
         if s1 - s0 < 1e-9:
-            return self.path[index - 1]
+            return path[index - 1]
         alpha = (s - s0) / (s1 - s0)
-        return self.path[index - 1] * (1.0 - alpha) + self.path[index] * alpha
+        return path[index - 1] * (1.0 - alpha) + path[index] * alpha
 
-    def _tangent(self, s):
-        if self.path is None:
+    def _tangent(self, s, arm=None):
+        path = self.path if arm is None else arm.path
+        cumulative = self.cumulative if arm is None else arm.cumulative
+        if path is None or cumulative is None:
             return 0.0
         eps = 0.01
-        before = self._interpolate(max(0.0, s - eps))
-        after = self._interpolate(min(float(self.cumulative[-1]), s + eps))
+        before = self._interpolate(max(0.0, s - eps), arm)
+        after = self._interpolate(min(float(cumulative[-1]), s + eps), arm)
         if before is None or after is None:
             return 0.0
         delta = after - before
@@ -672,6 +751,98 @@ class BadAppleArm(Node):
             if len(strip) >= 2:
                 strips.append(np.asarray(strip))
         return strips
+
+    @staticmethod
+    def _split_at_share_line(strip):
+        """Cut one pen-down contour into its left and right work pieces."""
+        strip = np.asarray(strip, dtype=float)
+        if len(strip) < 2:
+            return [], []
+        center_x = float(CANVAS_CENTER[0])
+        halves = ([], [])
+        for p0, p1 in zip(strip[:-1], strip[1:]):
+            x0 = float(p0[0] - center_x)
+            dx = float(p1[0] - p0[0])
+            for side in (0, 1):
+                lo, hi = 0.0, 1.0
+                if abs(dx) < 1e-12:
+                    # Assign a line exactly on the share line to arm 1 only.
+                    if (side == 0 and x0 > 1e-9) or (
+                            side == 1 and x0 <= 1e-9):
+                        continue
+                elif side == 0:
+                    if dx > 0.0:
+                        hi = min(hi, -x0 / dx)
+                    else:
+                        lo = max(lo, -x0 / dx)
+                else:
+                    if dx > 0.0:
+                        lo = max(lo, -x0 / dx)
+                    else:
+                        hi = min(hi, -x0 / dx)
+                lo = max(0.0, min(1.0, lo))
+                hi = max(0.0, min(1.0, hi))
+                if hi - lo <= 1e-10:
+                    continue
+                p_start = p0 + (p1 - p0) * lo
+                p_end = p0 + (p1 - p0) * hi
+                sections = halves[side]
+                if (sections
+                        and np.linalg.norm(sections[-1][-1] - p_start) < 1e-9):
+                    sections[-1].append(p_end)
+                else:
+                    sections.append([p_start, p_end])
+        return (
+            [np.asarray(item) for item in halves[0]],
+            [np.asarray(item) for item in halves[1]],
+        )
+
+    @staticmethod
+    def _join_segments(segments):
+        """Concatenate pen-down pieces, inserting explicit pen-up moves."""
+        parts = []
+        pen_up = []
+        length = 0.0
+        for segment in segments:
+            segment = np.asarray(segment, dtype=float)
+            if len(segment) < 2:
+                continue
+            segment_length = float(np.linalg.norm(
+                np.diff(segment, axis=0), axis=1).sum())
+            if segment_length <= 1e-6:
+                continue
+            if parts:
+                start = length
+                length += float(np.linalg.norm(
+                    segment[0] - parts[-1][-1]))
+                if length - start > 1e-9:
+                    pen_up.append((start, length))
+            length += segment_length
+            parts.append(segment)
+        if not parts:
+            return None, []
+        return np.vstack(parts), pen_up
+
+    def _cooperative_paths(self, path, pen_up):
+        """Split one silhouette into one ordered path per arm."""
+        if len(self.arms) < 2:
+            return [(np.asarray(path, dtype=float), list(pen_up or []))]
+
+        world_halves = ([], [])
+        for strip in self._strips_of(path, pen_up):
+            left, right = self._split_at_share_line(strip)
+            world_halves[0].extend(left)
+            world_halves[1].extend(right)
+
+        result = []
+        for arm, segments in zip(self.arms, world_halves):
+            if arm.mirrored:
+                segments = [
+                    2.0 * CANVAS_CENTER - segment
+                    for segment in segments
+                ]
+            result.append(self._join_segments(segments))
+        return result
 
     def _drawn_ink(self, arm):
         """Ink strips drawn so far by ``arm``.
@@ -750,15 +921,56 @@ class BadAppleArm(Node):
 
         markers = MarkerArray()
 
+        # Opaque paper surface.  It hides the translucent paper link of the
+        # RobotModel so that the coloured fill and the guide keep their
+        # saturation instead of being blended into pale pastel tones.
+        paper = Marker()
+        paper.header.stamp = stamp
+        paper.header.frame_id = 'base_link'
+        paper.ns = 'paper'
+        paper.id = 0
+        paper.type = Marker.CUBE
+        paper.action = Marker.ADD
+        paper.pose.position.x = float(CANVAS_CENTER[0])
+        paper.pose.position.y = float(CANVAS_CENTER[1])
+        paper.pose.position.z = PAPER_Z
+        paper.pose.orientation.w = 1.0
+        paper.scale.x = float(self.size[0])
+        paper.scale.y = float(self.size[1])
+        paper.scale.z = 0.0001
+        paper.color.r = 0.985
+        paper.color.g = 0.985
+        paper.color.b = 0.985
+        paper.color.a = 1.0
+        markers.markers.append(paper)
+
+        # Filled silhouette next: it is the coloured shadow-puppet body and
+        # must stay below the guide and the opaque ink.
+        with self._lock:
+            guide = self._latest_guide
+            fill = self._latest_fill
+        if fill is not None:
+            fill.header.stamp = stamp
+            markers.markers.append(fill)
+
+        # Thin live guide: the current video frame.  It is always complete,
+        # so the drawing reads as animation even between robot poses.
+        for strip_index in range(MAX_GUIDE_STRIPS):
+            strip = (guide[strip_index]
+                     if strip_index < len(guide) else [])
+            markers.markers.append(self._line_marker(
+                stamp, 'guide', strip_index, strip, GUIDE_Z,
+                GUIDE_COLOR, GUIDE_WIDTH))
+
         # Ink for each arm (opaque, no faint ghost frames).
         for index, arm in enumerate(self.arms):
             ink = self._drawn_ink(arm)
             z = INK_Z if not arm.mirrored else INK_Z_2
-            for strip_index, strip in enumerate(ink[:8]):
+            for strip_index, strip in enumerate(ink[:MAX_INK_STRIPS]):
                 markers.markers.append(self._line_marker(
                     stamp, f'ink_{arm.name}', strip_index, strip, z,
                     (0.03, 0.04, 0.07, 1.0), arm.ink_width))
-            for strip_index in range(len(ink), 8):
+            for strip_index in range(len(ink), MAX_INK_STRIPS):
                 markers.markers.append(self._line_marker(
                     stamp, f'ink_{arm.name}', strip_index, [], z,
                     (0.0, 0.0, 0.0, 0.0), 0.005))
@@ -813,6 +1025,67 @@ class BadAppleArm(Node):
 
         self.marker_pub.publish(markers)
 
+    def _fill_marker(self, rectangles, width, height):
+        """Build the TRIANGLE_LIST that fills the current silhouette.
+
+        ``rectangles`` are pixel-edge rectangles from ``mask_to_rectangles``.
+        They are mapped with the same fixed frame-to-paper transform as the
+        contours, so the fill and the outline line up exactly.
+        """
+        marker = Marker()
+        marker.header.frame_id = 'base_link'
+        marker.ns = 'fill'
+        marker.id = 0
+        marker.type = Marker.TRIANGLE_LIST
+        marker.action = Marker.DELETE
+        marker.pose.orientation.w = 1.0
+        # Put the marker origin on the fill plane.  The paper is rendered as a
+        # translucent RobotModel link; Ogre sorts transparent objects by their
+        # origin, so a marker at z=0 would be drawn below the paper and washed
+        # out.  The points stay relative to this pose.
+        marker.pose.position.z = FILL_Z
+        marker.scale.x = 1.0
+        marker.scale.y = 1.0
+        marker.scale.z = 1.0
+        marker.color.r = FILL_COLOR[0]
+        marker.color.g = FILL_COLOR[1]
+        marker.color.b = FILL_COLOR[2]
+        marker.color.a = FILL_COLOR[3]
+        if len(rectangles) == 0:
+            return marker
+
+        x0, y0, x1, y1 = (rectangles[:, column].astype(float)
+                          for column in range(4))
+        corners = np.stack([
+            np.stack([x0, y0], axis=1),
+            np.stack([x1, y0], axis=1),
+            np.stack([x1, y1], axis=1),
+            np.stack([x0, y1], axis=1),
+        ], axis=1).reshape(-1, 2)
+        mapped, _ = image_to_world(
+            corners, width, height, self.origin, self.size,
+            pixel_centers=False)
+        # Counter-clockwise when seen from above; face colours also let RViz
+        # draw the fill unlit, so it keeps the same flat colour at any angle.
+        triangles = mapped.reshape(-1, 4, 2)[:, [0, 2, 1, 0, 3, 2], :]
+        vertices = triangles.reshape(-1, 2)
+
+        marker.action = Marker.ADD
+        for x, y in vertices:
+            point = Point()
+            point.x = float(x)
+            point.y = float(y)
+            point.z = 0.0
+            marker.points.append(point)
+        color = ColorRGBA()
+        color.r = FILL_COLOR[0]
+        color.g = FILL_COLOR[1]
+        color.b = FILL_COLOR[2]
+        color.a = 1.0
+        for _ in range(len(vertices) // 3):
+            marker.colors.append(color)
+        return marker
+
     @staticmethod
     def _line_marker(stamp, namespace, marker_id, points, z, color, width):
         marker = Marker()
@@ -823,6 +1096,9 @@ class BadAppleArm(Node):
         marker.type = Marker.LINE_STRIP
         marker.action = Marker.ADD if len(points) >= 2 else Marker.DELETE
         marker.pose.orientation.w = 1.0
+        # See _fill_marker: the pose height is what makes transparent markers
+        # sort above the translucent paper.
+        marker.pose.position.z = z
         marker.scale.x = width
         marker.color.r = color[0]
         marker.color.g = color[1]
@@ -832,7 +1108,7 @@ class BadAppleArm(Node):
             p = Point()
             p.x = float(point[0])
             p.y = float(point[1])
-            p.z = z
+            p.z = 0.0
             marker.points.append(p)
         return marker
 
@@ -866,9 +1142,15 @@ class BadAppleArm(Node):
             error = float(np.linalg.norm(
                 self.desired[0:2] - arm0.actual[0:2]))
             travel = 0.0
-        progress = 0.0
-        if self.cumulative is not None and self.cumulative[-1] > 1e-6:
-            progress = min(1.0, self.lap_distance / float(self.cumulative[-1]))
+        arm_progress = []
+        for arm in self.arms:
+            if arm.cumulative is not None and arm.cumulative[-1] > 1e-6:
+                arm_progress.append(min(
+                    1.0, float(arm.ink_distance) / float(arm.cumulative[-1])))
+            else:
+                arm_progress.append(1.0 if arm.completed else 0.0)
+        progress = (
+            float(np.mean(arm_progress)) if arm_progress else 0.0)
         if self.completed:
             progress = 1.0
 

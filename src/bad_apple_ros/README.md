@@ -2,7 +2,7 @@
 # Bad Apple!! ROS 2 — Draw Bot
 #
 # Publishes the Bad Apple!! music video as `sensor_msgs/Image` messages and
-# lets two mirrored three-DOF arms with genuine UR10e meshes draw the
+# lets two cooperating three-DOF arms with genuine UR10e meshes split one
 # character on paper (URDF, TF, path planning, IK, state estimation).
 #
 #   ros2 launch bad_apple_ros bad_apple.launch.py
@@ -15,7 +15,10 @@
 
 `Bad Apple!!` を **ROS 2 ロボット制御**として流すパッケージ。
 動画を `sensor_msgs/Image` に publish し、UR10e の実メッシュを使う
-2 本の 3 自由度アームが鏡面対称にキャラクターの輪郭を描きます。
+2 本の 3 自由度アームが 1 つのキャラクターの輪郭を左右に分担して描きます。
+現在フレームの細い輪郭を 30 fps のライブガイドとして紙面に表示し、
+アームはその上を太い黒インクでなぞるため、物理アームの速度に左右されず
+映像の位置と動きが保たれます。
 
 ASCII art はオプション（`ascii:=true`）として残していますが、既定の
 表示はロボット制御のダッシュボードです。
@@ -126,11 +129,18 @@ docker compose exec ros2-dev bash -lc '
 ```
 
 RViz は**明示指定したときだけ**起動します。`<fixed frame>` は `world` で、
-RobotModel / TF / MarkerArray（黒インクの線画・シアンの参照パス・
-残像・ペン先グロー）/ Path を表示します。既定カメラは紙面が画面いっぱいに
-入るプレゼン用の構図で、左ドックも無効化してあります。Wayland 環境では
-Xwayland の認証ファイル（`/run/user/$UID/.mutter-Xwaylandauth.*`）を
-コンテナにマウントして渡します。
+RobotModel / TF / MarkerArray（細いライブガイド・太い黒インク・ペン先）/
+Path を表示します。アームは半透明にして紙面の線画が透けるようにし、
+既定カメラは紙面いっぱいにズームしたプレゼン用の構図です。左ドックも
+無効化してあります。Wayland 環境では Xwayland の認証ファイル
+（`/run/user/$UID/.mutter-Xwaylandauth.*`）をコンテナにマウントして
+渡します。
+
+HiDPI（200% など）の Xwayland では、Qt がウィンドウを拡大している状態で
+RViz をリサイズすると 3D ビューがちらつきます（ros2/rviz#1052 / #1079）。
+このデモでは RViz だけ `QT_SCALE_FACTOR=1`・
+`QT_ENABLE_HIGHDPI_SCALING=0` で 1:1 描画にし、`QT_FONT_DPI=192` で
+文字サイズを補っています。ウィンドウは 2800x1800 px で開きます。
 
 `/dev/dri` が存在する場合は GPU（Intel / AMD の DRM デバイス）を自動で
 コンテナへ渡します。GPU が無い・権限が無い場合は Mesa のソフトウェア描画へ
@@ -188,11 +198,11 @@ Zenoh ルーターは**不要**です。他の ROS 2 システムと混線しな
 
 ```bash
 ros2 launch bad_apple_ros bad_apple.launch.py \
-  max_velocity:=3.0 \      # ペンの最大速度 [m/s]
-  max_acceleration:=8.0 \  # 最大加速度 [m/s^2]
+  max_velocity:=6.0 \      # ペンの最大速度 [m/s]
+  max_acceleration:=30.0 \ # 最大加速度 [m/s^2]
   joint_velocity_limit:=16.0 \         # 最大関節速度 [rad/s]
-  workspace_origin:='[0.30, 0.12]' \   # 作業空間の左下 [m]
-  workspace_size:='[1.00, 0.75]' \     # 作業空間の大きさ [m]
+  workspace_origin:='[-0.02, 0.0]' \   # 作業空間の左下 [m]
+  workspace_size:='[1.60, 1.20]' \     # 作業空間の大きさ [m]
   ascii:=false \            # 従来の ASCII art も表示する場合は true
   rviz:=false \             # RViz 3D ビューを開く
   dashboard:=true \         # 制御ダッシュボードを表示
@@ -221,13 +231,13 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 
 | パラメータ | 既定値 | 説明 |
 | --- | --- | --- |
-| `workspace_origin` | `[0.30, 0.12]` | 作業空間の左下座標 [m] |
-| `workspace_size` | `[1.00, 0.75]` | 作業空間の大きさ [m] |
-| `max_velocity` | `3.0` | ペンの最大速度 [m/s] |
-| `max_acceleration` | `8.0` | 最大加速度 [m/s^2] |
+| `workspace_origin` | `[-0.02, 0.0]` | 作業空間の左下座標 [m] |
+| `workspace_size` | `[1.60, 1.20]` | 作業空間の大きさ [m] |
+| `max_velocity` | `6.0` | ペンの最大速度 [m/s] |
+| `max_acceleration` | `30.0` | 最大加速度 [m/s^2] |
 | `joint_velocity_limit` | `16.0` | 最大関節速度 [rad/s] |
 | `publish_rate` | `50.0` | 制御ループの周波数 [Hz] |
-| `stroke_hold` | `0.9` | 描き終えた絵を保持する時間 [s] |
+| `stroke_hold` | `0.12` | 描き終えた絵を保持する時間 [s] |
 | `approach_tolerance` | `0.004` | ストローク開始点への位置決め許容誤差 [m] |
 | `orientation_weight` | `0.35` | IK における姿勢誤差の重み |
 | `tool_angle` | `0.0` | ペン（手首）の保持角度 [rad] |
@@ -286,14 +296,16 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 
 ```
 白い床の上面    z = 0.000 m
-紙              z = 0.241 .. 0.244 m  (1.00 x 0.75 m、枠なし)
+紙              z = 0.241 .. 0.244 m  (1.60 x 1.20 m、枠なし)
 アームの平面    z = 0.320 m
 ペンの先端      z = 0.244 m  (紙に接する)
 ```
 
-アーム 1 の肩は `(0, 0, 0.32)`、アーム 2 の肩は
-`(1.60, 0.99, 0.32)` で yaw = π です。アーム 2 のペン先とインクの
-両方をキャンバス中心 `(0.80, 0.495)` で点対称に写像します。
+アーム 1 の肩は `(-0.14, -0.10, 0.32)`、アーム 2 の肩は
+`(1.70, 1.30, 0.32)` で yaw = π です。輪郭はキャンバス中心
+`x = 0.78 m` で切断し、アーム 1 が左半分、アーム 2 が右半分を
+担当します。アーム 2 のローカル座標は 180 度のベース取付に合わせて
+中心 `(0.78, 0.60)` で点対称に変換されますが、**絵は 1 枚だけ**です。
 
 `tool_link` はペン先そのものなので、`ros2 run tf2_ros tf2_echo base_link tool_link`
 で Z = 0.244 m を確認できます。
@@ -301,10 +313,13 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 ### 制御パイプライン
 
 1. **知覚** — `/bad_apple/image` からキャラクターのシルエットを抽出し、
-   映像フレームを固定スケールのまま作業空間へ写像します。フレームごとの
-   拡大・縮小は行わないので、人物の位置と大きさが安定します。小さい人物や
-   端のフレームは品質ゲートで捨てます。背景の極性はフレーム境界に接する側
-   として自動判定します。
+   映像フレームを固定スケールのまま作業空間へ写像します。映像の Y 軸は
+   下向き、紙面の Y 軸は上向きなので、上下を反転して構図を一致させます。
+   フレームごとの拡大・縮小は行わないので、人物の位置と大きさが安定します。
+   小さい人物や端のフレームは品質ゲートで捨てます。背景の極性はフレーム
+   境界に接する側として自動判定します。抽出した輪郭は、そのまま 30 fps の
+   ライブガイドとして紙面に表示され、内側は影絵のように暖色で塗りつぶされ
+   ます。塗りは輪郭と同じ写像を使うので、線と面がずれません。
 2. **軌跡生成** — 外郭・内郭を 3.0 mm 間隔でリサンプルし、複数ループ間は
    ペンを上げて移動します。台形速度則（速度 `max_velocity`、加速度
    `max_acceleration`）で時間軸に乗せ、`stroke_hold` 秒だけ完成した輪郭を
@@ -327,7 +342,7 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 ./src/bad_apple_ros/scripts/fetch_media.sh
 ```
 
-- 動画: `src/bad_apple_ros/media/bad_apple.mp4`（640x480 / 30fps / 219秒 / 6572フレーム）
+- 動画: `src/bad_apple_ros/media/bad_apple.mp4`（480x360 / 30fps / 219秒 / 6572フレーム）
 - 音声: `~/.cache/bad_apple_ros/bad_apple.wav`
 
 ## テスト

@@ -283,6 +283,77 @@ class TrapezoidalProfile:
         return max(0.0, self.peak_velocity - self.max_acceleration * t_dec)
 
 
+def image_to_world(points, width, height, origin, size, margin=0.90,
+                   pixel_centers=True):
+    """Map image pixels onto a fixed rectangle in the world XY plane.
+
+    Image coordinates use the usual computer-vision convention: ``x`` grows
+    to the right and ``y`` grows downwards.  The world/paper plane is viewed
+    from above in RViz, where ``+Y`` points up.  The image is therefore
+    flipped vertically; without this flip a drawing appears upside down.
+
+    The image is uniformly scaled (never stretched) and centred inside the
+    rectangle.  ``margin`` leaves a small border so that contours touching
+    the source frame are still visible on the paper.
+
+    ``pixel_centers`` selects whether the input coordinates are pixel centres
+    (``True``, used by contours) or pixel edges (``False``, used by filled
+    rectangles that span whole pixels).
+    """
+    points = np.asarray(points, dtype=float)
+    width = float(width)
+    height = float(height)
+    origin = np.asarray(origin, dtype=float)
+    size = np.asarray(size, dtype=float)
+    if width <= 0.0 or height <= 0.0:
+        raise ValueError('image dimensions must be positive')
+
+    scale = min(size[0] / width, size[1] / height) * float(margin)
+    offset = origin + (size - np.array([width, height]) * scale) / 2.0
+
+    mapped = np.empty_like(points)
+    shift = 0.5 if pixel_centers else 0.0
+    # +0.5 maps the centre of each source pixel to the centre of its paper
+    # cell; the Y flip makes the top of the image the +Y edge of the paper.
+    mapped[:, 0] = offset[0] + (points[:, 0] + shift) * scale
+    mapped[:, 1] = offset[1] + (height - points[:, 1] - shift) * scale
+    return mapped, scale
+
+
+def mask_to_rectangles(mask):
+    """Decompose a binary mask into merged horizontal rectangles.
+
+    The result is an ``(N, 4)`` integer array of ``(x0, y0, x1, y1)``
+    half-open pixel-edge rectangles.  Identical runs in consecutive rows are
+    merged vertically, which keeps the triangle count of a filled silhouette
+    low without changing its shape.
+    """
+    mask = np.asarray(mask, dtype=bool)
+    if mask.ndim != 2:
+        raise ValueError('mask must be two-dimensional')
+    height, width = mask.shape
+    rectangles = []
+    open_runs = {}
+    for y in range(height):
+        padded = np.concatenate(([False], mask[y], [False]))
+        changes = np.diff(padded.astype(np.int8))
+        starts = np.flatnonzero(changes == 1)
+        ends = np.flatnonzero(changes == -1)
+        current = {}
+        for x0, x1 in zip(starts, ends):
+            key = (int(x0), int(x1))
+            current[key] = open_runs.get(key, y)
+        for key, y0 in open_runs.items():
+            if key not in current:
+                rectangles.append((key[0], y0, key[1], y))
+        open_runs = current
+    for key, y0 in open_runs.items():
+        rectangles.append((key[0], y0, key[1], height))
+    if not rectangles:
+        return np.zeros((0, 4), dtype=np.int32)
+    return np.asarray(rectangles, dtype=np.int32)
+
+
 def resample_polyline(points, count):
     """Resample a polyline into ``count`` points that are equally spaced."""
     points = np.asarray(points, dtype=float)

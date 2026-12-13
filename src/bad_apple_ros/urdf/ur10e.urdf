@@ -8,13 +8,15 @@
   the pen frame match bad_apple_ros.arm_kinematics.PlanarArm exactly.
 
   World / base_link frame, Z up:
-    arm 1 shoulder  (0.00, 0.00, 0.32)
-    arm 2 shoulder  (1.60, 0.99, 0.32), yaw = pi
-    paper centre    (0.80, 0.495), top z = 0.244
+    arm 1 shoulder  (-0.14, -0.10, 0.32)
+    arm 2 shoulder  (1.70, 1.30, 0.32), yaw = pi
+    paper centre    (0.78, 0.60), 1.60 x 1.20 m, top z = 0.244
     pen tips        z = 0.244
 
-  Arm 2 therefore applies a point reflection about (0.80, 0.495) to arm 1's
-  tool motion.  There is deliberately no canvas board or border.
+  One image is split at x = 0.80 m: arm 1 draws the left half and arm 2 the
+  right half.  Arm 2's local path coordinates use a point reflection about
+  (0.80, 0.495) only because its base is mounted with yaw = pi.  There is
+  deliberately no canvas board or border.
 -->
 <robot name="bad_apple_two_ur10e_arms">
   <material name="dark_grey">
@@ -48,21 +50,21 @@
   <joint name="floor_mount" type="fixed">
     <parent link="world"/>
     <child link="floor"/>
-    <origin xyz="0.80 0.495 0" rpy="0 0 0"/>
+    <origin xyz="0.78 0.60 0" rpy="0 0 0"/>
   </joint>
 
   <!-- Paper only: no board, surround, frame or border. -->
   <link name="paper">
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
-      <geometry><box size="1.00 0.75 0.003"/></geometry>
+      <geometry><box size="1.60 1.20 0.003"/></geometry>
       <material name="paper_white"/>
     </visual>
   </link>
   <joint name="paper_mount" type="fixed">
     <parent link="base_link"/>
     <child link="paper"/>
-    <origin xyz="0.80 0.495 0.2425" rpy="0 0 0"/>
+    <origin xyz="0.78 0.60 0.2425" rpy="0 0 0"/>
   </joint>
 
   <!-- ============================ ARM 1 ============================ -->
@@ -86,7 +88,7 @@
   <joint name="shoulder_motor_mount" type="fixed">
     <parent link="base_link"/>
     <child link="shoulder_motor"/>
-    <origin xyz="0 0 0.32" rpy="0 0 0"/>
+    <origin xyz="-0.14 -0.10 0.32" rpy="0 0 0"/>
   </joint>
 
   <!-- UR10e upper-arm mesh: local +Z is its long axis, rotated onto +X.
@@ -186,7 +188,7 @@
   <joint name="shoulder_motor_mount_2" type="fixed">
     <parent link="base_link"/>
     <child link="shoulder_motor_2"/>
-    <origin xyz="1.60 0.99 0.32" rpy="0 0 3.141592653589793"/>
+    <origin xyz="1.70 1.30 0.32" rpy="0 0 3.141592653589793"/>
   </joint>
 
   <link name="shoulder_link_2">

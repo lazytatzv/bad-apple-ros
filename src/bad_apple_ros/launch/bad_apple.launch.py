@@ -97,22 +97,22 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'workspace_origin',
-            default_value='[0.30, 0.12]',
+            default_value='[-0.02, 0.0]',
             description='Lower left corner of the drawing workspace [m].',
         ),
         DeclareLaunchArgument(
             'workspace_size',
-            default_value='[1.00, 0.75]',
+            default_value='[1.60, 1.20]',
             description='Size of the drawing workspace [m].',
         ),
         DeclareLaunchArgument(
             'max_velocity',
-            default_value='3.0',
+            default_value='6.0',
             description='Maximum tool speed [m/s].',
         ),
         DeclareLaunchArgument(
             'max_acceleration',
-            default_value='10.0',
+            default_value='30.0',
             description='Maximum tool acceleration [m/s^2].',
         ),
         DeclareLaunchArgument(
@@ -202,5 +202,14 @@ def generate_launch_description():
             output='screen',
             arguments=['-d', rviz_config],
             condition=IfCondition(rviz),
+            # RViz flickers while resizing under Xwayland when Qt scales the
+            # window for a HiDPI display (ros2/rviz#1052, #1079).  Render at
+            # 1:1 pixels instead and enlarge the fonts so the UI stays
+            # readable; the 3D view is crisp and the resize is stable.
+            additional_env={
+                'QT_SCALE_FACTOR': '1',
+                'QT_ENABLE_HIGHDPI_SCALING': '0',
+                'QT_FONT_DPI': '192',
+            },
         ),
     ])

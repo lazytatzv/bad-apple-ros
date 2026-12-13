@@ -20,7 +20,7 @@ Visualization Manager:
         Reliability Policy: Reliable
       Visual Enabled: true
       Collision Enabled: false
-      Alpha: 1.0
+      Alpha: 0.65
       Description File: ""
       Description Source: Topic
       Description Format: URDF
@@ -88,13 +88,13 @@ Visualization Manager:
       Class: rviz_default_plugins/Orbit
       Name: Current View
       Target Frame: <Fixed Frame>
-      Distance: 2.80
-      Pitch: 1.12
-      Yaw: 0.60
+      Distance: 1.55
+      Pitch: 1.47
+      Yaw: 0.10
       Focal Point:
-        X: 0.80
-        Y: 0.495
-        Z: 0.16
+        X: 0.78
+        Y: 0.60
+        Z: 0.244
       Near Clip Distance: 0.01
       Invert Z Axis: false
       Value: true
@@ -102,10 +102,9 @@ Visualization Manager:
 Window Geometry:
   Displays:
     collapsed: false
-  Height: 900
+  Height: 1800
   Hide Left Dock: true
   Hide Right Dock: false
-  QMainWindow State: 000000ff00000000fd0000000400000000000001f30000035afc0200000002fb000000100044006900730070006c0061000073002000000002a00000035afc02000001ff00000361000003e00000c700fffffffb0000000a0056006c0065006f00200000000000000000000000000000000000
-  Width: 1400
+  Width: 2800
   X: 60
   Y: 60
