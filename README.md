@@ -53,6 +53,9 @@ cd bad-apple-ros
 
 # 5) 音楽 + 3D ビュー（YouTube 撮影向けのフル構成）
 ./src/bad_apple_ros/scripts/run_bad_apple.sh --audio --rviz
+
+# 6) 描画同期モード（線画1枚の完成瞬間に背景の動画とピッタリ一致）
+./src/bad_apple_ros/scripts/run_bad_apple.sh --rviz --sync
 ```
 
 `Ctrl-C` で停止します。**TTY 付の実行は不要**です（ダッシュボードは ANSI

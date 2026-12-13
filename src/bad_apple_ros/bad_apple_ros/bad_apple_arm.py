@@ -37,7 +37,7 @@ from nav_msgs.msg import Path
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image, JointState
-from std_msgs.msg import ColorRGBA, String
+from std_msgs.msg import ColorRGBA, Empty, Float64, String
 from std_srvs.srv import Trigger
 from visualization_msgs.msg import Marker, MarkerArray
 
@@ -182,6 +182,14 @@ class BadAppleArm(Node):
         self.declare_parameter('ik_regularization', 0.02)
         self.declare_parameter('arm_count', 2)
         self.declare_parameter('enabled', True)
+        # Sheet-sync mode: the background video keeps playing at full speed
+        # while the arms draw one complete line-art sheet at a time.  Each
+        # sheet traces a frame requested a few seconds in advance, with the
+        # stroke speed continuously adjusted so the sheet is finished exactly
+        # when that frame appears in the background.
+        self.declare_parameter('sync', False)
+        self.declare_parameter('sheet_lead', 4.0)
+        self.declare_parameter('end_hold', 2.5)
 
         self.origin = np.asarray(
             self.get_parameter('workspace_origin').value, dtype=float)
@@ -206,6 +214,10 @@ class BadAppleArm(Node):
         self.arm_count = max(1, min(2, int(
             self.get_parameter('arm_count').value)))
         self.enabled = bool(self.get_parameter('enabled').value)
+        self.sync = bool(self.get_parameter('sync').value)
+        self.sheet_lead = max(0.5, float(
+            self.get_parameter('sheet_lead').value))
+        self.end_hold = max(0.0, float(self.get_parameter('end_hold').value))
         self.publish_rate = max(1.0, float(
             self.get_parameter('publish_rate').value))
 
@@ -237,6 +249,20 @@ class BadAppleArm(Node):
             MarkerArray, '/bad_apple/arm/markers', qos)
         self.telemetry_pub = self.create_publisher(
             String, '/bad_apple/arm/telemetry', 10)
+        self.sheet_done_pub = self.create_publisher(
+            Empty, '/bad_apple/sheet_done', 10)
+        self.frame_request_pub = self.create_publisher(
+            Float64, '/bad_apple/frame_request', 10)
+        self.create_subscription(
+            Float64, '/bad_apple/video_time', self._on_video_time, 10)
+        self.create_subscription(
+            Image, '/bad_apple/preview_image', self._on_preview, qos)
+        # Sheet-sync state machine: request -> preview -> draw -> hold.
+        self._sheet_state = 'request'
+        self._sheet_target = 0.0
+        self._sheet_hold_end = 0.0
+        self._preview_deadline = 0.0
+        self._video_time = 0.0
         self.create_service(Trigger, '/bad_apple/arm/reset', self._on_reset)
 
         self._lock = threading.Lock()
@@ -282,6 +308,54 @@ class BadAppleArm(Node):
 
     # -- perception --------------------------------------------------------
     def _on_image(self, msg):
+        """Background stream: update the live guide and silhouette fill.
+
+        In sheet-sync mode the background never supplies stroke paths; the
+        sheets are drawn from future preview frames instead.
+        """
+        result = self._extract_path(msg)
+        if result is None:
+            return
+        path, pen_up, mask, tracker_point = result
+
+        # The guide is the complete current silhouette, not just the part the
+        # arms have reached.  It is published at the image rate and gives the
+        # animation its 30 fps smoothness; the thick ink is the robot layer.
+        guide = self._strips_of(path, pen_up)
+        fill = self._fill_marker(
+            mask_to_rectangles(mask), msg.width, msg.height)
+
+        with self._lock:
+            if not self.sync:
+                self._pending_path = path
+                # pen_up is shared between arms (same geometry).
+                self._pending_pen_up = pen_up
+            self._pending_tracker = tracker_point
+            self._latest_guide = guide
+            self._latest_fill = fill
+
+    def _on_video_time(self, msg):
+        self._video_time = float(msg.data)
+
+    def _on_preview(self, msg):
+        """A requested future frame arrived: draw it as the next sheet."""
+        if not self.sync or self._sheet_state != 'preview':
+            return
+        result = self._extract_path(msg)
+        if result is None:
+            # Blank or unusable frame: pick another target right away.
+            self._sheet_state = 'request'
+            return
+        path, pen_up = result[0], result[1]
+        self._start_stroke(path, pen_up)
+        self._sheet_state = 'draw' if self.path is not None else 'request'
+
+    def _extract_path(self, msg):
+        """Contour extraction shared by the background and preview streams.
+
+        Returns ``(path, pen_up, mask, tracker_point)`` or ``None`` when the
+        frame has no usable character silhouette.
+        """
         if msg.encoding not in ('mono8', '8UC1'):
             return
         data = np.frombuffer(msg.data, dtype=np.uint8)
@@ -332,21 +406,7 @@ class BadAppleArm(Node):
                 xs.mean() / float(msg.width),
                 ys.mean() / float(msg.height),
             ])
-
-        # The guide is the complete current silhouette, not just the part the
-        # arms have reached.  It is published at the image rate and gives the
-        # animation its 30 fps smoothness; the thick ink is the robot layer.
-        guide = self._strips_of(path, pen_up)
-        fill = self._fill_marker(
-            mask_to_rectangles(mask), msg.width, msg.height)
-
-        with self._lock:
-            self._pending_path = path
-            self._pending_tracker = tracker_point
-            # pen_up is shared between arms (same geometry).
-            self._pending_pen_up = pen_up
-            self._latest_guide = guide
-            self._latest_fill = fill
+        return path, pen_up, mask, tracker_point
 
     def _character_mask(self, gray):
         dark = (gray < 128).astype(np.uint8)
@@ -463,7 +523,14 @@ class BadAppleArm(Node):
         elif self.approaching:
             self._approach(dt)
         else:
-            self.stroke_time += dt
+            step = dt
+            if self.sync and self._sheet_state == 'draw':
+                # Closed-loop timing: finish the sheet exactly when the
+                # target frame appears in the background video.
+                remaining = self._sheet_target - self._video_time
+                left = max(0.0, self.profile.total_time - self.stroke_time)
+                step = dt * min(max(left / max(remaining, 1e-3), 0.02), 50.0)
+            self.stroke_time += step
             self.lap_time += dt
             self.lap_distance += self.speed * dt
             self._follow_path(dt)
@@ -472,7 +539,39 @@ class BadAppleArm(Node):
                 self.hold_remaining = self.stroke_hold
                 self.speed = 0.0
 
+        if self.sync:
+            self._update_sheet()
+
         self._publish_state()
+
+    def _update_sheet(self):
+        """Sheet-sync state machine: request -> preview -> draw -> hold."""
+        now_s = self.get_clock().now().nanoseconds * 1e-9
+        if self._sheet_state == 'request':
+            if self._video_time <= 0.0:
+                return
+            self._sheet_target = self._video_time + self.sheet_lead
+            self.frame_request_pub.publish(
+                Float64(data=float(self._sheet_target)))
+            self._preview_deadline = now_s + 1.0
+            self._sheet_state = 'preview'
+        elif self._sheet_state == 'preview':
+            if now_s > self._preview_deadline:
+                self._sheet_state = 'request'
+        elif self._sheet_state == 'draw':
+            if self.path is not None and self.completed:
+                # The ink now matches the background frame exactly; ask the
+                # video to hold this frame so the match is visible.
+                self.sheet_done_pub.publish(Empty())
+                self._sheet_hold_end = now_s + self.end_hold
+                self._sheet_state = 'hold'
+                self.get_logger().info(
+                    f'sheet complete at video t={self._video_time:.2f}s '
+                    f'(target {self._sheet_target:.2f}s)')
+        elif self._sheet_state == 'hold':
+            if now_s >= self._sheet_hold_end:
+                self._clear_sheet()
+                self._sheet_state = 'request'
 
     def _start_stroke(self, path, pen_up=None):
         if path is None or len(path) < 2:
@@ -1205,6 +1304,32 @@ class BadAppleArm(Node):
         message = String()
         message.data = json.dumps(payload)
         self.telemetry_pub.publish(message)
+
+    def _clear_sheet(self):
+        """Wipe the finished sheet so the next line-art drawing can start."""
+        self.ink_distance = 0.0
+        self.path = None
+        self.cumulative = None
+        self.profile = None
+        self.completed = False
+        self.approaching = False
+        self.hold_remaining = 0.0
+        self.last_tangent = None
+        self.path_version += 1
+        for arm in self.arms:
+            arm.latest_completed = None
+            arm.path = None
+            arm.cumulative = None
+            arm.profile = None
+            arm.completed = False
+            arm.approaching = False
+            arm.hold_remaining = 0.0
+            arm.last_tangent = None
+            arm.ink_distance = 0.0
+        with self._lock:
+            self._pending_path = None
+            self._pending_tracker = None
+        self.get_logger().info('new sheet: ink cleared')
 
     def _on_reset(self, request, response):
         self.ink_distance = 0.0

@@ -43,6 +43,9 @@ def generate_launch_description():
     max_velocity = LaunchConfiguration('max_velocity')
     max_acceleration = LaunchConfiguration('max_acceleration')
     joint_velocity_limit = LaunchConfiguration('joint_velocity_limit')
+    sync = LaunchConfiguration('sync')
+    sheet_lead = LaunchConfiguration('sheet_lead')
+    end_hold = LaunchConfiguration('end_hold')
 
     return LaunchDescription([
         DeclareLaunchArgument(
@@ -120,6 +123,25 @@ def generate_launch_description():
             default_value='16.0',
             description='Maximum joint velocity [rad/s].',
         ),
+        DeclareLaunchArgument(
+            'sync',
+            default_value='false',
+            description='Sheet-sync mode: each line-art sheet finishes '
+                        'exactly when its frame appears in the background '
+                        'video (which keeps playing at full speed).',
+        ),
+        DeclareLaunchArgument(
+            'sheet_lead',
+            default_value='4.0',
+            description='How far ahead of the video the next sheet frame is '
+                        'requested [s].',
+        ),
+        DeclareLaunchArgument(
+            'end_hold',
+            default_value='2.5',
+            description='Hold time showing the finished sheet matching the '
+                        'background frame [s].',
+        ),
 
         # ------------------------------------------------------------------
         # Video publisher
@@ -134,6 +156,7 @@ def generate_launch_description():
                 'loop': ParameterValue(loop, value_type=bool),
                 'autoplay': ParameterValue(autoplay, value_type=bool),
                 'publish_rate': ParameterValue(publish_rate, value_type=float),
+                'end_hold': ParameterValue(end_hold, value_type=float),
             }],
         ),
 
@@ -163,6 +186,9 @@ def generate_launch_description():
                     max_acceleration, value_type=float),
                 'joint_velocity_limit': ParameterValue(
                     joint_velocity_limit, value_type=float),
+                'sync': ParameterValue(sync, value_type=bool),
+                'sheet_lead': ParameterValue(sheet_lead, value_type=float),
+                'end_hold': ParameterValue(end_hold, value_type=float),
             }],
             condition=IfCondition(robot),
         ),

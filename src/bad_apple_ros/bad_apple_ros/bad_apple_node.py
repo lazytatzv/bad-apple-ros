@@ -17,7 +17,7 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, Empty, Float64
 from std_srvs.srv import Trigger
 
 from .common import default_media_path, probe_video, to_gray_message
@@ -35,6 +35,14 @@ class BadAppleNode(Node):
         self.declare_parameter('autoplay', True)
         self.declare_parameter('frame_id', 'bad_apple')
         self.declare_parameter('publish_color', False)
+        # Sheet-sync support: the drawing arms request a frame a few seconds
+        # in the future (/bad_apple/frame_request, continuous video seconds)
+        # and time their stroke so it completes exactly when that frame is
+        # displayed.  When a sheet is finished (/bad_apple/sheet_done) the
+        # video pauses for ``end_hold`` seconds so the perfect match between
+        # the ink and the background can be seen.  Normal playback is never
+        # slowed down otherwise.
+        self.declare_parameter('end_hold', 2.5)
 
         self.media_path = self.get_parameter('media_path').value
         if not self.media_path:
@@ -44,6 +52,7 @@ class BadAppleNode(Node):
         self.autoplay = bool(self.get_parameter('autoplay').value)
         self.frame_id = self.get_parameter('frame_id').value
         self.publish_color = bool(self.get_parameter('publish_color').value)
+        self.end_hold = max(0.0, float(self.get_parameter('end_hold').value))
 
         if not self.media_path or not os.path.exists(self.media_path):
             self.get_logger().error(
@@ -64,6 +73,14 @@ class BadAppleNode(Node):
 
         self.image_pub = self.create_publisher(Image, '/bad_apple/image', qos)
         self.playing_pub = self.create_publisher(Bool, '/bad_apple/playing', 10)
+        self.video_time_pub = self.create_publisher(
+            Float64, '/bad_apple/video_time', 10)
+        self.preview_pub = self.create_publisher(
+            Image, '/bad_apple/preview_image', qos)
+        self.create_subscription(
+            Float64, '/bad_apple/frame_request', self._on_frame_request, 10)
+        self.create_subscription(
+            Empty, '/bad_apple/sheet_done', self._on_sheet_done, 10)
         self.create_service(Trigger, '/bad_apple/start', self._on_start)
         self.create_service(Trigger, '/bad_apple/stop', self._on_stop)
 
@@ -71,6 +88,11 @@ class BadAppleNode(Node):
         self._cap = cv2.VideoCapture(self.media_path)
         self._frame_index = 0
         self._playing = False
+        self._loops = 0
+        self._hold_until = None
+        # Independent decoder for future-frame previews, so that seeking for
+        # the drawing arms never disturbs normal playback.
+        self._preview_cap = cv2.VideoCapture(self.media_path)
 
         self.timer = self.create_timer(1.0 / self.publish_rate, self._tick)
 
@@ -119,6 +141,7 @@ class BadAppleNode(Node):
             if self.frame_count > 0 and self._frame_index >= self.frame_count:
                 self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
                 self._frame_index = 0
+                self._loops = 0
         self.get_logger().info('playback started')
 
     def stop(self):
@@ -127,17 +150,55 @@ class BadAppleNode(Node):
             self._playing = False
         self.get_logger().info('playback stopped')
 
+    # -- drawing sync -----------------------------------------------------
+    def _on_sheet_done(self, _msg):
+        """A sheet was finished: hold the matching frame for a moment."""
+        now_s = self.get_clock().now().nanoseconds * 1e-9
+        with self._lock:
+            self._hold_until = now_s + self.end_hold
+
+    def _on_frame_request(self, msg):
+        """Serve a future frame without disturbing normal playback.
+
+        ``msg.data`` is continuous video time in seconds (loops included).
+        """
+        if self.frame_count <= 0 or self.fps <= 0:
+            return
+        index = int(msg.data * self.fps) % self.frame_count
+        with self._lock:
+            self._preview_cap.set(cv2.CAP_PROP_POS_FRAMES, index)
+            ok, frame = self._preview_cap.read()
+        if not ok:
+            return
+        gray = to_gray_message(frame)
+        msg = Image()
+        msg.height = gray.shape[0]
+        msg.width = gray.shape[1]
+        msg.encoding = 'mono8'
+        msg.is_bigendian = 0
+        msg.step = gray.shape[1]
+        msg.data = gray.tobytes()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = self.frame_id
+        self.preview_pub.publish(msg)
+
     # -- main loop --------------------------------------------------------
     def _tick(self):
         with self._lock:
             if not self._playing:
                 return
+            now_s = self.get_clock().now().nanoseconds * 1e-9
+            if self._hold_until is not None:
+                if now_s < self._hold_until:
+                    return
+                self._hold_until = None
 
             ok, frame = self._cap.read()
             if not ok:
                 if self.loop and self.frame_count > 0:
                     self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
                     self._frame_index = 0
+                    self._loops += 1
                     ok, frame = self._cap.read()
                     if not ok:
                         self._playing = False
@@ -150,6 +211,9 @@ class BadAppleNode(Node):
                     return
 
             self._frame_index += 1
+            # Continuous timestamp of the frame being displayed right now.
+            video_time = (self._loops * self.frame_count
+                          + self._frame_index - 1) / self.fps
 
         gray = to_gray_message(frame)
 
@@ -174,6 +238,7 @@ class BadAppleNode(Node):
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = self.frame_id
         self.image_pub.publish(msg)
+        self.video_time_pub.publish(Float64(data=float(video_time)))
 
 
 def main(args=None):

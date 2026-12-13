@@ -5,6 +5,7 @@
 #   ./run_bad_apple.sh --audio  # also start the audio player
 #   ./run_bad_apple.sh --rviz   # additionally open the RViz 3D view
 #   ./run_bad_apple.sh --ascii  # additionally show the classic ASCII art
+#   ./run_bad_apple.sh --sync   # finish the sheet exactly when the video ends
 #
 # The dashboard is plain text with ANSI escapes, so the demo also works when
 # it is not started from a terminal (no pseudo TTY is used).
@@ -78,11 +79,13 @@ fi
 WITH_AUDIO=0
 WITH_RVIZ=0
 WITH_ASCII=0
+WITH_SYNC=0
 for arg in "$@"; do
   case "${arg}" in
     --audio) WITH_AUDIO=1 ;;
     --rviz) WITH_RVIZ=1 ;;
     --ascii) WITH_ASCII=1 ;;
+    --sync) WITH_SYNC=1 ;;
     -h|--help)
       sed -n '2,20p' "${BASH_SOURCE[0]}"
       exit 0
@@ -221,6 +224,7 @@ except Exception:
 # The launch arguments of the ROS 2 demo.
 LAUNCH_ARGS="rviz:=$([[ "${WITH_RVIZ}" -eq 1 ]] && echo true || echo false)"
 LAUNCH_ARGS="${LAUNCH_ARGS} ascii:=$([[ "${WITH_ASCII}" -eq 1 ]] && echo true || echo false)"
+LAUNCH_ARGS="${LAUNCH_ARGS} sync:=$([[ "${WITH_SYNC}" -eq 1 ]] && echo true || echo false)"
 
 if [[ "${WITH_AUDIO}" -eq 1 ]]; then
   # The bridge plays the audio on the host, so it needs the audio file.
