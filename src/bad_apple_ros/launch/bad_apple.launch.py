@@ -138,9 +138,9 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'end_hold',
-            default_value='2.5',
-            description='Hold time showing the finished sheet matching the '
-                        'background frame [s].',
+            default_value='0.0',
+            description='Optional pause on the finished sheet [s]; 0 clears '
+                        'it immediately and starts the next drawing.',
         ),
 
         # ------------------------------------------------------------------

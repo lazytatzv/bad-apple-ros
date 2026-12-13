@@ -215,7 +215,7 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
   media_path:=""            # 空なら同梱の mp4
   sync:=false \             # 描画同期モード（下記）
   sheet_lead:=4.0 \         # 次の1枚を何秒先のフレームにするか [s]
-  end_hold:=2.5             # 完成した絵を保持する時間 [s]
+  end_hold:=0.0             # 完成時のキープ秒数（0 = キープなし）
 ```
 
 ### 描画同期モード（`sync:=true` / `--sync`）
@@ -233,9 +233,9 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
    `/bad_apple/preview_image` で返す（再生は乱れない）
 3. アームはそのフレームの線画を描き始め、ストロークの時間刻みを
    クローズドループで調整して **目標フレームの表示時刻に完了**させる
-4. 完成したら `/bad_apple/sheet_done` を発行。動画はそのフレームで
-   `end_hold` 秒（既定 2.5 s）だけ静止し、線画と背景の一致を見せる
-5. 紙をクリアして次の 1 枚へ
+4. 完成したら `/bad_apple/sheet_done` を発行し、すぐ紙をクリアして
+   次の 1 枚へ（`end_hold` を 0 より大きくすれば、完成時に動画を
+   その秒数だけ静止させて一致を見せることもできる。既定は 0 = キープなし）
 
 背景のガイド線と朱色の塗りつぶしは常に現在の動画フレームなので、
 描画中もアニメーションは滑らかに動き続けます。音声は通常どおり
@@ -253,7 +253,7 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 | `loop` | `true` | ループ再生 |
 | `autoplay` | `true` | 自動再生 |
 | `publish_color` | `false` | `true` で `rgb8`、既定は `mono8` |
-| `end_hold` | `2.5` | 完成した絵と背景の一致を見せる静止時間 [s] |
+| `end_hold` | `0.0` | 完成時に動画を静止する秒数（0 = キープなし） |
 
 `bad_apple_arm`:
 
@@ -268,7 +268,7 @@ ros2 launch bad_apple_ros bad_apple.launch.py \
 | `stroke_hold` | `0.12` | 描き終えた絵を保持する時間 [s] |
 | `sync` | `false` | 描画同期モード（`sync` launch 引数と連動） |
 | `sheet_lead` | `4.0` | 次の 1 枚のフレームを何秒先に取りに行くか [s] |
-| `end_hold` | `2.5` | 完成した絵を保持する時間 [s] |
+| `end_hold` | `0.0` | 完成した絵を保持する時間 [s]（0 = すぐ次へ） |
 | `approach_tolerance` | `0.004` | ストローク開始点への位置決め許容誤差 [m] |
 | `orientation_weight` | `0.35` | IK における姿勢誤差の重み |
 | `tool_angle` | `0.0` | ペン（手首）の保持角度 [rad] |

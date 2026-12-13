@@ -42,7 +42,7 @@ class BadAppleNode(Node):
         # video pauses for ``end_hold`` seconds so the perfect match between
         # the ink and the background can be seen.  Normal playback is never
         # slowed down otherwise.
-        self.declare_parameter('end_hold', 2.5)
+        self.declare_parameter('end_hold', 0.0)
 
         self.media_path = self.get_parameter('media_path').value
         if not self.media_path:

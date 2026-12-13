@@ -189,7 +189,7 @@ class BadAppleArm(Node):
         # when that frame appears in the background.
         self.declare_parameter('sync', False)
         self.declare_parameter('sheet_lead', 4.0)
-        self.declare_parameter('end_hold', 2.5)
+        self.declare_parameter('end_hold', 0.0)
 
         self.origin = np.asarray(
             self.get_parameter('workspace_origin').value, dtype=float)
